@@ -1,214 +1,283 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, CreditCard, CheckCircle2, XCircle, X, Search, Filter, AlertCircle, Loader2 } from 'lucide-react';
-import { clsx } from 'clsx';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Plus, Search, Edit2, Trash2, CreditCard, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { Modal } from './ui/Modal';
+import { ToastBanner, useToast } from './ui/Toast';
 
-export function Suscripciones({ activeTab: initialActiveTab = 'Entrenador' }: { activeTab?: string }) {
-  const [suscripciones, setSuscripciones] = useState<any[]>([]);
+interface Suscripcion {
+  id: number;
+  entidad: string;
+  tipo: string;
+  plan?: string | null;
+  monto?: string | null;
+  proximo_cobro?: string | null;
+  estado?: string | null;
+}
+
+interface CoachSub {
+  id: string;
+  name: string;
+  email?: string | null;
+  subscription_plan?: string | null;
+  subscription_status?: string | null;
+  promax_trial_end?: string | null;
+}
+
+function parseNumericAmount(val?: string | null): string {
+  if (!val) return '';
+  const cleaned = val.replace(/[^0-9.]/g, '');
+  return cleaned;
+}
+
+function parseIsoDate(val?: string | null): string {
+  if (!val || val === '-') return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(val)) return val.slice(0, 10);
+  return '';
+}
+
+export function Suscripciones() {
+  const [section, setSection] = useState<'facturacion' | 'app_coaches'>('facturacion');
+  const [typeFilter, setTypeFilter] = useState('Todos');
+  const [suscripciones, setSuscripciones] = useState<Suscripcion[]>([]);
+  const [coachSubs, setCoachSubs] = useState<CoachSub[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState(initialActiveTab);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingSub, setEditingSub] = useState<any>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [toastMessage, setToastMessage] = useState<{title: string, type: 'success' | 'error'} | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const [showModal, setShowModal] = useState(false);
+  const [editingSub, setEditingSub] = useState<Suscripcion | null>(null);
+  const { toast, showToast, clearToast } = useToast();
 
   useEffect(() => {
-    fetchSuscripciones();
+    fetchAll();
   }, []);
 
-  const fetchSuscripciones = async () => {
+  async function fetchAll() {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('suscripciones')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (!error) {
-      setSuscripciones(data || []);
+    try {
+      const [subRes, coachRes] = await Promise.all([
+        supabase.from('suscripciones').select('*').order('created_at', { ascending: false }),
+        supabase
+          .from('coaches')
+          .select('id, name, email, subscription_plan, subscription_status, promax_trial_end')
+          .order('name', { ascending: true }),
+      ]);
+      if (subRes.error) throw subRes.error;
+      setSuscripciones(subRes.data || []);
+      if (!coachRes.error) setCoachSubs((coachRes.data as any[]) || []);
+    } catch (err: any) {
+      showToast('error', `Error al cargar suscripciones: ${err.message}`);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  };
+  }
 
-  // Update activeTab if prop changes
-  React.useEffect(() => {
-    setActiveTab(initialActiveTab);
-  }, [initialActiveTab]);
-
-  const showToast = (title: string, type: 'success' | 'error') => {
-    setToastMessage({ title, type });
-    setTimeout(() => setToastMessage(null), 3000);
-  };
-
-  const handleDelete = async (id: number) => {
-    if (window.confirm('¿Eliminar suscripción?')) {
-      const { error } = await supabase.from('suscripciones').delete().eq('id', id);
-      if (!error) {
-        setSuscripciones(suscripciones.filter(s => s.id !== id));
-        showToast('Suscripción eliminada correctamente', 'success');
+  const handleSave = async (payload: Partial<Suscripcion>) => {
+    try {
+      if (editingSub) {
+        const { data, error } = await supabase
+          .from('suscripciones')
+          .update(payload)
+          .eq('id', editingSub.id)
+          .select()
+          .single();
+        if (error) throw error;
+        setSuscripciones((prev) => prev.map((s) => (s.id === editingSub.id ? data : s)));
+        showToast('success', 'Suscripción actualizada.');
+      } else {
+        const { data, error } = await supabase
+          .from('suscripciones')
+          .insert([payload])
+          .select()
+          .single();
+        if (error) throw error;
+        setSuscripciones((prev) => [data, ...prev]);
+        showToast('success', 'Suscripción creada.');
       }
+      setShowModal(false);
+      setEditingSub(null);
+    } catch (err: any) {
+      showToast('error', `Error al guardar suscripción: ${err.message}`);
     }
   };
 
-  const handleEdit = (sub: any) => {
-    setEditingSub(sub);
-    setIsModalOpen(true);
-  };
-
-  const handleSave = async (newSub: any) => {
-    if (editingSub) {
-      const { data, error } = await supabase
-        .from('suscripciones')
-        .update(newSub)
-        .eq('id', editingSub.id)
-        .select();
-      if (!error && data) {
-        setSuscripciones(suscripciones.map(s => s.id === editingSub.id ? data[0] : s));
-        setIsModalOpen(false);
-        setEditingSub(null);
-        showToast('Suscripción actualizada exitosamente', 'success');
-      }
-    } else {
-      const { data, error } = await supabase.from('suscripciones').insert([newSub]).select();
-      if (!error && data) {
-        setSuscripciones([data[0], ...suscripciones]);
-        setIsModalOpen(false);
-        showToast('Suscripción creada exitosamente', 'success');
-      }
+  const handleDelete = async (s: Suscripcion) => {
+    if (!window.confirm(`¿Eliminar la suscripción de "${s.entidad}"?`)) return;
+    try {
+      const { error } = await supabase.from('suscripciones').delete().eq('id', s.id);
+      if (error) throw error;
+      setSuscripciones((prev) => prev.filter((x) => x.id !== s.id));
+      showToast('success', 'Suscripción eliminada.');
+    } catch (err: any) {
+      showToast('error', `Error al eliminar: ${err.message}`);
     }
   };
 
-  const filteredSubs = suscripciones.filter(s => 
-    s.tipo === activeTab &&
-    (s.entidad.toLowerCase().includes(searchQuery.toLowerCase()) ||
-     s.plan.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'Activa':
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800"><CheckCircle2 className="w-3.5 h-3.5" /> Activa</span>;
-      case 'Vencida':
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800"><AlertCircle className="w-3.5 h-3.5" /> Vencida</span>;
-      case 'Cancelada':
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800"><XCircle className="w-3.5 h-3.5" /> Cancelada</span>;
-      default:
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-800">{status}</span>;
+  const handleUpdateCoachPlan = async (
+    coach: CoachSub,
+    patch: Partial<Pick<CoachSub, 'subscription_plan' | 'subscription_status'>>
+  ) => {
+    try {
+      const { error } = await supabase.from('coaches').update(patch).eq('id', coach.id);
+      if (error) throw error;
+      setCoachSubs((prev) => prev.map((c) => (c.id === coach.id ? { ...c, ...patch } : c)));
+      showToast('success', `Plan de ${coach.name} actualizado.`);
+    } catch (err: any) {
+      showToast('error', `Error al actualizar plan: ${err.message}`);
     }
   };
+
+  const filteredSubs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return suscripciones.filter((s) => {
+      const matchesType = typeFilter === 'Todos' || s.tipo === typeFilter;
+      const matchesSearch =
+        !q ||
+        (s.entidad || '').toLowerCase().includes(q) ||
+        (s.plan || '').toLowerCase().includes(q);
+      return matchesType && matchesSearch;
+    });
+  }, [suscripciones, typeFilter, searchTerm]);
+
+  const filteredCoaches = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return coachSubs;
+    return coachSubs.filter(
+      (c) =>
+        (c.name || '').toLowerCase().includes(q) || (c.email || '').toLowerCase().includes(q)
+    );
+  }, [coachSubs, searchTerm]);
 
   return (
-    <div className="space-y-6 relative">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className={`fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border ${toastMessage.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'} animate-in slide-in-from-top-2 fade-in duration-300`}>
-          {toastMessage.type === 'success' ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-          <p className="font-medium text-sm">{toastMessage.title}</p>
-        </div>
-      )}
+    <div className="space-y-6">
+      <ToastBanner toast={toast} onClose={clearToast} />
 
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Gestión de Suscripciones</h2>
-          <p className="text-sm text-gray-500 mt-1">Administra los planes y pagos de los usuarios de la plataforma.</p>
+          <h2 className="text-2xl font-bold text-gray-900">Suscripciones y Planes</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Control de facturación institucional (`suscripciones`) y planes Luntu AI activos en la app (`coaches`).
+          </p>
         </div>
-        <button 
-          onClick={() => {
-            setEditingSub(null);
-            setIsModalOpen(true);
-          }}
-          className="bg-indigo-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-indigo-700 flex items-center gap-2 shadow-sm transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          Nueva Suscripción
-        </button>
+        {section === 'facturacion' && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingSub(null);
+              setShowModal(true);
+            }}
+            className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-indigo-700 w-fit"
+          >
+            <Plus className="w-4 h-4" /> Nueva Suscripción
+          </button>
+        )}
       </div>
 
-      {/* Tabs and Search */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 rounded-xl shadow-sm border border-gray-200">
-        <div className="flex space-x-1 bg-gray-100/80 p-1 rounded-lg overflow-x-auto w-full sm:w-auto">
-          {['Entrenador', 'Club', 'Colegio'].map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2 text-sm font-medium rounded-md transition-all duration-200 whitespace-nowrap ${
-                activeTab === tab
-                  ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-200'
-                  : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'
-              }`}
-            >
-              {tab === 'Entrenador' ? 'Entrenadores' : tab === 'Club' ? 'Clubes' : 'Colegios'}
-              <span className="ml-2 inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600">
-                {suscripciones.filter(s => s.tipo === tab).length}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="relative w-full sm:w-72">
-          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-            <Search className="h-4 w-4 text-gray-400" />
-          </div>
-          <input
-            type="text"
-            placeholder="Buscar por nombre o plan..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="block w-full pl-10 pr-3 py-2 border border-gray-200 rounded-lg leading-5 bg-gray-50 placeholder-gray-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm transition-colors"
-          />
-        </div>
-      </div>
-
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div className="overflow-x-auto">
-          {loading ? (
-            <div className="flex justify-center items-center py-20">
-              <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-gray-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setSection('facturacion')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium ${
+                  section === 'facturacion' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600'
+                }`}
+              >
+                <CreditCard className="w-4 h-4" /> Facturación ({suscripciones.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSection('app_coaches')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium ${
+                  section === 'app_coaches' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" /> Planes Entrenadores App ({coachSubs.length})
+              </button>
             </div>
-          ) : (
+
+            {section === 'facturacion' && (
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value)}
+                className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="Todos">Tipo: Todos</option>
+                <option value="Entrenador">Entrenador</option>
+                <option value="Club">Club</option>
+                <option value="Colegio">Colegio</option>
+                <option value="Padres">Padres</option>
+              </select>
+            )}
+          </div>
+
+          <div className="relative w-full lg:w-72">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Buscar entidad o entrenador..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-10 text-center text-sm text-gray-500">Cargando...</div>
+        ) : section === 'facturacion' ? (
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-gray-50/50 text-gray-500 text-xs uppercase tracking-wider border-b border-gray-200">
-                  <th className="px-6 py-4 font-semibold">Entidad / Usuario</th>
-                  <th className="px-6 py-4 font-semibold">Plan</th>
-                  <th className="px-6 py-4 font-semibold">Monto</th>
-                  <th className="px-6 py-4 font-semibold">Próximo Cobro</th>
-                  <th className="px-6 py-4 font-semibold">Estado</th>
-                  <th className="px-6 py-4 font-semibold text-right">Acciones</th>
+                <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                  <th className="py-3 px-4">Entidad</th>
+                  <th className="py-3 px-4">Tipo</th>
+                  <th className="py-3 px-4">Plan</th>
+                  <th className="py-3 px-4">Monto</th>
+                  <th className="py-3 px-4">Próximo Cobro</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-200">
-                {filteredSubs.map((sub) => (
-                  <tr key={sub.id} className="hover:bg-gray-50/50 transition-colors group">
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center text-indigo-600 shrink-0">
-                          <CreditCard className="w-5 h-5" />
-                        </div>
-                        <span className="font-medium text-gray-900">{sub.entidad}</span>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-gray-100 text-gray-800 border border-gray-200">
-                        {sub.plan}
+              <tbody className="divide-y divide-gray-200 text-sm">
+                {filteredSubs.map((s) => (
+                  <tr key={s.id} className="hover:bg-gray-50">
+                    <td className="py-3 px-4 font-medium text-gray-900">{s.entidad}</td>
+                    <td className="py-3 px-4 text-gray-600">{s.tipo}</td>
+                    <td className="py-3 px-4 text-gray-700">{s.plan || '-'}</td>
+                    <td className="py-3 px-4 font-medium text-gray-900">{s.monto || '-'}</td>
+                    <td className="py-3 px-4 text-xs text-gray-500">{s.proximo_cobro || '-'}</td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                          s.estado === 'Activa'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : s.estado === 'Vencida' || s.estado === 'Cancelada'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {s.estado || 'Activa'}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-gray-900 font-bold">{sub.monto}</td>
-                    <td className="px-6 py-4 text-sm text-gray-500">{sub.proximo_cobro}</td>
-                    <td className="px-6 py-4">
-                      {getStatusBadge(sub.estado)}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1">
                         <button
-                          onClick={() => handleEdit(sub)}
-                          className="p-2 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 transition-colors edit-btn" title="Editar"
+                          type="button"
+                          title="Editar"
+                          onClick={() => {
+                            setEditingSub(s);
+                            setShowModal(true);
+                          }}
+                          className="p-1.5 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => handleDelete(sub.id)}
-                          className="p-2 text-gray-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors delete-btn"
+                          type="button"
                           title="Eliminar"
+                          onClick={() => handleDelete(s)}
+                          className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -218,146 +287,218 @@ export function Suscripciones({ activeTab: initialActiveTab = 'Entrenador' }: { 
                 ))}
                 {filteredSubs.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-12 text-center">
-                      <div className="flex flex-col items-center justify-center text-gray-500">
-                        <Filter className="w-8 h-8 mb-3 text-gray-400" />
-                        <p className="text-base font-medium text-gray-900">No se encontraron suscripciones</p>
-                        <p className="text-sm mt-1">No hay registros que coincidan con los filtros actuales.</p>
-                      </div>
+                    <td colSpan={7} className="py-10 text-center text-gray-500">
+                      No hay suscripciones registradas.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                  <th className="py-3 px-4">Entrenador</th>
+                  <th className="py-3 px-4">Plan Luntu AI</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4">Fin Prueba ProMax</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 text-sm">
+                {filteredCoaches.map((c) => (
+                  <tr key={c.id} className="hover:bg-gray-50">
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-gray-900">{c.name}</div>
+                      <div className="text-xs text-gray-500">{c.email || '-'}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <select
+                        value={c.subscription_plan || 'basico'}
+                        onChange={(e) =>
+                          handleUpdateCoachPlan(c, { subscription_plan: e.target.value })
+                        }
+                        className="px-2.5 py-1 border border-gray-300 rounded-lg text-xs font-medium bg-white"
+                      >
+                        <option value="basico">Básico</option>
+                        <option value="promax">ProMax</option>
+                      </select>
+                    </td>
+                    <td className="py-3 px-4">
+                      <select
+                        value={c.subscription_status || 'active'}
+                        onChange={(e) =>
+                          handleUpdateCoachPlan(c, { subscription_status: e.target.value })
+                        }
+                        className="px-2.5 py-1 border border-gray-300 rounded-lg text-xs font-medium bg-white"
+                      >
+                        <option value="active">Activa</option>
+                        <option value="trial">Prueba (Trial)</option>
+                        <option value="inactive">Inactiva</option>
+                      </select>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-gray-500">
+                      {c.promax_trial_end
+                        ? new Date(c.promax_trial_end).toLocaleDateString('es-ES')
+                        : '-'}
+                    </td>
+                  </tr>
+                ))}
+                {filteredCoaches.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-10 text-center text-gray-500">
+                      No hay entrenadores registrados.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {isModalOpen && (
-        <NewSubscriptionModal 
-          defaultType={activeTab}
-          onClose={() => {
-            setIsModalOpen(false);
-            setEditingSub(null);
-          }} 
-          onSave={handleSave}
+      {showModal && (
+        <SuscripcionModal
           initialData={editingSub}
+          onClose={() => {
+            setShowModal(false);
+            setEditingSub(null);
+          }}
+          onSave={handleSave}
         />
       )}
     </div>
   );
 }
 
-function NewSubscriptionModal({ defaultType, onClose, onSave, initialData }: { defaultType: string, onClose: () => void, onSave: (sub: any) => void, initialData?: any }) {
+function SuscripcionModal({
+  initialData,
+  onClose,
+  onSave,
+}: {
+  initialData: Suscripcion | null;
+  onClose: () => void;
+  onSave: (payload: Partial<Suscripcion>) => Promise<void>;
+}) {
   const [entidad, setEntidad] = useState(initialData?.entidad || '');
-  const [tipo, setTipo] = useState(initialData?.tipo || defaultType);
-  const [plan, setPlan] = useState(initialData?.plan || '');
-  const [monto, setMonto] = useState(initialData?.monto?.replace('$', '') || '');
-  const [proximo_cobro, setProximoCobro] = useState(initialData?.proximo_cobro || '');
+  const [tipo, setTipo] = useState(initialData?.tipo || 'Entrenador');
+  const [plan, setPlan] = useState(initialData?.plan || 'ProMax Mensual');
+  const [monto, setMonto] = useState(parseNumericAmount(initialData?.monto));
+  const [proximoCobro, setProximoCobro] = useState(parseIsoDate(initialData?.proximo_cobro));
   const [estado, setEstado] = useState(initialData?.estado || 'Activa');
+  const [saving, setSaving] = useState(false);
 
-  const handleSave = () => {
-    if (!entidad || !plan || !monto) return;
-    onSave({ entidad, tipo, plan, monto: `$${monto}`, proximo_cobro: proximo_cobro || '-', estado });
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!entidad.trim()) return;
+    setSaving(true);
+    await onSave({
+      entidad: entidad.trim(),
+      tipo,
+      plan: plan.trim(),
+      monto: monto ? `$${Number(monto).toLocaleString('en-US')}` : '$0',
+      proximo_cobro: proximoCobro || '-',
+      estado,
+    });
+    setSaving(false);
   };
 
   return (
-    <div className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
-        <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-          <h3 className="text-lg font-semibold text-gray-900">{initialData ? 'Editar Suscripción' : 'Nueva Suscripción'}</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-500 p-1 rounded-full hover:bg-gray-100 transition-colors">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-2 md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700">Nombre de Entidad / Usuario</label>
-              <input 
-                type="text" 
-                value={entidad}
-                id="subscription-entity"
-                onChange={(e) => setEntidad(e.target.value)}
-                placeholder="Ej: Colegio San Agustín"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Tipo</label>
-              <select 
-                value={tipo}
-                onChange={(e) => setTipo(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none bg-white transition-shadow"
-              >
-                <option value="Entrenador">Entrenador</option>
-                <option value="Club">Club</option>
-                <option value="Colegio">Colegio</option>
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Plan</label>
-              <input 
-                type="text" 
-                value={plan}
-                onChange={(e) => setPlan(e.target.value)}
-                placeholder="Ej: Premium Anual"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Monto ($)</label>
-              <input 
-                type="number" 
-                value={monto}
-                onChange={(e) => setMonto(e.target.value)}
-                placeholder="0.00"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Próximo Cobro</label>
-              <input 
-                type="date" 
-                value={proximo_cobro}
-                onChange={(e) => setProximoCobro(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2 md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700">Estado</label>
-              <select 
-                value={estado}
-                onChange={(e) => setEstado(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none bg-white transition-shadow"
-              >
-                <option value="Activa">Activa</option>
-                <option value="Vencida">Vencida</option>
-                <option value="Cancelada">Cancelada</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-3">
-          <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-sm rounded-lg transition-all">
+    <Modal
+      onClose={onClose}
+      title={initialData ? 'Editar Suscripción' : 'Nueva Suscripción'}
+      size="md"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+          >
             Cancelar
           </button>
-          <button 
-            onClick={handleSave}
-            disabled={!entidad || !plan || !monto}
-            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm hover:shadow rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          <button
+            type="submit"
+            form="sub-form"
+            disabled={saving || !entidad.trim()}
+            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
           >
-            {initialData ? 'Guardar Cambios' : 'Guardar Suscripción'}
+            {saving ? 'Guardando...' : 'Guardar'}
           </button>
+        </>
+      }
+    >
+      <form id="sub-form" onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Entidad / Usuario *</label>
+          <input
+            type="text"
+            required
+            value={entidad}
+            onChange={(e) => setEntidad(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
         </div>
-      </div>
-    </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Tipo</label>
+            <select
+              value={tipo}
+              onChange={(e) => setTipo(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="Entrenador">Entrenador</option>
+              <option value="Club">Club</option>
+              <option value="Colegio">Colegio</option>
+              <option value="Padres">Padres</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Plan</label>
+            <input
+              type="text"
+              value={plan}
+              onChange={(e) => setPlan(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Monto ($)</label>
+            <input
+              type="number"
+              step="0.01"
+              value={monto}
+              onChange={(e) => setMonto(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Próximo Cobro</label>
+            <input
+              type="date"
+              value={proximoCobro}
+              onChange={(e) => setProximoCobro(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Estado</label>
+            <select
+              value={estado}
+              onChange={(e) => setEstado(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="Activa">Activa</option>
+              <option value="Pendiente">Pendiente</option>
+              <option value="Vencida">Vencida</option>
+              <option value="Cancelada">Cancelada</option>
+            </select>
+          </div>
+        </div>
+      </form>
+    </Modal>
   );
 }

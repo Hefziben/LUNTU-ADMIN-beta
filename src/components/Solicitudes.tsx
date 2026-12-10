@@ -1,292 +1,612 @@
-import React, { useState, useEffect } from 'react';
-import { CheckCircle, XCircle, Eye, Clock, Search, Filter, AlertCircle, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Search,
+  Check,
+  X,
+  Eye,
+  Trash2,
+  Plus,
+  Inbox,
+  UserCheck,
+  FileText,
+  ExternalLink,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { getDocumentSignedUrl } from '../lib/storage';
+import { Modal } from './ui/Modal';
+import { ToastBanner, useToast } from './ui/Toast';
 
-type SolicitudStatus = 'Pendiente' | 'Aprobada' | 'Rechazada';
-
-interface Solicitud {
+interface RegRequest {
   id: number;
   nombre: string;
   email: string;
-  tipo: string;
-  fecha: string;
-  estado: SolicitudStatus;
-  detalles?: string;
-  documentos?: string[];
+  tipo?: string | null;
+  fecha?: string | null;
+  estado?: string | null;
+  detalles?: string | null;
+  documentos?: string[] | null;
+}
+
+interface TrainingRequest {
+  id: string;
+  athlete_id: string;
+  coach_id: string;
+  status: string;
+  message?: string | null;
+  terms_accepted?: boolean;
+  created_at?: string | null;
+  athletes?: { id: string; name: string; school?: string | null } | null;
+  coaches?: { id: string; name: string; specialty?: string | null } | null;
 }
 
 export function Solicitudes() {
-  const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
+  const [section, setSection] = useState<'registro' | 'entrenamiento'>('registro');
+  const [regRequests, setRegRequests] = useState<RegRequest[]>([]);
+  const [trainingRequests, setTrainingRequests] = useState<TrainingRequest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<SolicitudStatus>('Pendiente');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedSolicitud, setSelectedSolicitud] = useState<Solicitud | null>(null);
-  const [toastMessage, setToastMessage] = useState<{title: string, type: 'success' | 'error'} | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('Todos');
+
+  const [selectedReg, setSelectedReg] = useState<RegRequest | null>(null);
+  const [showNewRegModal, setShowNewRegModal] = useState(false);
+
+  const { toast, showToast, clearToast } = useToast();
 
   useEffect(() => {
-    fetchSolicitudes();
+    fetchAll();
   }, []);
 
-  const fetchSolicitudes = async () => {
+  async function fetchAll() {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('solicitudes_registro')
-      .select('*')
-      .order('fecha', { ascending: false });
-
-    if (!error) {
-      setSolicitudes(data || []);
+    try {
+      const [regRes, trRes] = await Promise.all([
+        supabase.from('solicitudes_registro').select('*').order('fecha', { ascending: false }),
+        supabase
+          .from('training_requests')
+          .select('*, athletes(id, name, school), coaches(id, name, specialty)')
+          .order('created_at', { ascending: false }),
+      ]);
+      if (regRes.error) throw regRes.error;
+      setRegRequests(regRes.data || []);
+      if (!trRes.error) setTrainingRequests((trRes.data as any[]) || []);
+    } catch (err: any) {
+      showToast('error', `Error al cargar solicitudes: ${err.message}`);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
+  }
+
+  const handleUpdateRegStatus = async (req: RegRequest, estado: 'Aprobada' | 'Rechazada') => {
+    try {
+      const { error } = await supabase
+        .from('solicitudes_registro')
+        .update({ estado })
+        .eq('id', req.id);
+      if (error) throw error;
+      setRegRequests((prev) => prev.map((r) => (r.id === req.id ? { ...r, estado } : r)));
+      if (selectedReg?.id === req.id) setSelectedReg({ ...selectedReg, estado });
+      showToast('success', `Solicitud de ${req.nombre} marcada como ${estado}.`);
+    } catch (err: any) {
+      showToast('error', `Error al actualizar solicitud: ${err.message}`);
+    }
   };
 
-  const filteredSolicitudes = solicitudes.filter(sol => 
-    sol.estado === activeTab &&
-    (sol.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-     sol.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-     sol.tipo.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  const handleDeleteReg = async (req: RegRequest) => {
+    if (!window.confirm(`¿Eliminar la solicitud de "${req.nombre}"?`)) return;
+    try {
+      const { error } = await supabase.from('solicitudes_registro').delete().eq('id', req.id);
+      if (error) throw error;
+      setRegRequests((prev) => prev.filter((r) => r.id !== req.id));
+      if (selectedReg?.id === req.id) setSelectedReg(null);
+      showToast('success', 'Solicitud eliminada.');
+    } catch (err: any) {
+      showToast('error', `Error al eliminar: ${err.message}`);
+    }
+  };
 
-  const handleStatusChange = async (id: number, newStatus: SolicitudStatus) => {
-    const { error } = await supabase
-      .from('solicitudes_registro')
-      .update({ estado: newStatus })
-      .eq('id', id);
+  const handleCreateReg = async (payload: Partial<RegRequest>) => {
+    try {
+      const { data, error } = await supabase
+        .from('solicitudes_registro')
+        .insert([payload])
+        .select()
+        .single();
+      if (error) throw error;
+      setRegRequests((prev) => [data, ...prev]);
+      setShowNewRegModal(false);
+      showToast('success', 'Solicitud creada.');
+    } catch (err: any) {
+      showToast('error', `Error al crear solicitud: ${err.message}`);
+    }
+  };
 
-    if (error) {
-      showToast('Error al actualizar estado', 'error');
+  const handleUpdateTrainingStatus = async (
+    req: TrainingRequest,
+    status: 'aprobada' | 'rechazada' | 'pendiente'
+  ) => {
+    try {
+      const { error } = await supabase
+        .from('training_requests')
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq('id', req.id);
+      if (error) throw error;
+
+      // Mirror user-app behavior: approving links athlete to coach
+      if (status === 'aprobada' && req.athlete_id && req.coach_id) {
+        await supabase.from('athletes').update({ coach_id: req.coach_id }).eq('id', req.athlete_id);
+      }
+
+      setTrainingRequests((prev) => prev.map((r) => (r.id === req.id ? { ...r, status } : r)));
+      showToast('success', `Solicitud de entrenamiento ${status}.`);
+    } catch (err: any) {
+      showToast('error', `Error al actualizar solicitud: ${err.message}`);
+    }
+  };
+
+  const handleDeleteTraining = async (req: TrainingRequest) => {
+    if (!window.confirm('¿Eliminar esta solicitud de entrenamiento?')) return;
+    try {
+      const { error } = await supabase.from('training_requests').delete().eq('id', req.id);
+      if (error) throw error;
+      setTrainingRequests((prev) => prev.filter((r) => r.id !== req.id));
+      showToast('success', 'Solicitud eliminada.');
+    } catch (err: any) {
+      showToast('error', `Error al eliminar: ${err.message}`);
+    }
+  };
+
+  const handleOpenDoc = async (doc: string) => {
+    const url = await getDocumentSignedUrl(doc);
+    if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
+      window.open(url, '_blank', 'noopener,noreferrer');
     } else {
-      setSolicitudes(solicitudes.map(sol =>
-        sol.id === id ? { ...sol, estado: newStatus } : sol
-      ));
-      setSelectedSolicitud(null);
-      showToast(`Solicitud ${newStatus.toLowerCase()} exitosamente`, newStatus === 'Aprobada' ? 'success' : 'error');
+      showToast('error', `El documento "${doc}" no contiene una URL válida en Storage.`);
     }
   };
 
-  const showToast = (title: string, type: 'success' | 'error') => {
-    setToastMessage({ title, type });
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  const filteredRegs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return regRequests.filter((r) => {
+      const matchesStatus = statusFilter === 'Todos' || r.estado === statusFilter;
+      const matchesSearch =
+        !q ||
+        (r.nombre || '').toLowerCase().includes(q) ||
+        (r.email || '').toLowerCase().includes(q) ||
+        (r.tipo || '').toLowerCase().includes(q);
+      return matchesStatus && matchesSearch;
+    });
+  }, [regRequests, searchTerm, statusFilter]);
 
-  const getStatusBadge = (status: SolicitudStatus) => {
-    switch (status) {
-      case 'Pendiente':
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800"><Clock className="w-3.5 h-3.5" /> Pendiente</span>;
-      case 'Aprobada':
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800"><CheckCircle className="w-3.5 h-3.5" /> Aprobada</span>;
-      case 'Rechazada':
-        return <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800"><XCircle className="w-3.5 h-3.5" /> Rechazada</span>;
-    }
-  };
+  const filteredTraining = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return trainingRequests.filter((r) => {
+      const matchesSearch =
+        !q ||
+        (r.athletes?.name || '').toLowerCase().includes(q) ||
+        (r.coaches?.name || '').toLowerCase().includes(q) ||
+        (r.message || '').toLowerCase().includes(q);
+      return matchesSearch;
+    });
+  }, [trainingRequests, searchTerm]);
 
   return (
-    <div className="space-y-6 relative">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className={`fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border ${toastMessage.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'} animate-in slide-in-from-top-2 fade-in duration-300`}>
-          {toastMessage.type === 'success' ? <CheckCircle className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-          <p className="font-medium text-sm">{toastMessage.title}</p>
-        </div>
-      )}
+    <div className="space-y-6">
+      <ToastBanner toast={toast} onClose={clearToast} />
 
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Gestión de Solicitudes</h2>
-          <p className="text-sm text-gray-500 mt-1">Revisa y aprueba las solicitudes de registro en la plataforma.</p>
+          <h2 className="text-2xl font-bold text-gray-900">Solicitudes</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Aprobación de registros institucionales (`solicitudes_registro`) y solicitudes atleta↔entrenador (`training_requests`).
+          </p>
         </div>
+        {section === 'registro' && (
+          <button
+            type="button"
+            onClick={() => setShowNewRegModal(true)}
+            className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-indigo-700 w-fit"
+          >
+            <Plus className="w-4 h-4" /> Nueva Solicitud
+          </button>
+        )}
       </div>
 
-      {/* Tabs and Search */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 rounded-xl shadow-sm border border-gray-200">
-        <div className="flex space-x-1 bg-gray-100/80 p-1 rounded-lg">
-          {(['Pendiente', 'Aprobada', 'Rechazada'] as SolicitudStatus[]).map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2 text-sm font-medium rounded-md transition-all duration-200 ${
-                activeTab === tab
-                  ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-200'
-                  : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'
-              }`}
-            >
-              {tab}s
-              <span className="ml-2 inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600">
-                {solicitudes.filter(s => s.estado === tab).length}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="relative w-full sm:w-72">
-          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-            <Search className="h-4 w-4 text-gray-400" />
-          </div>
-          <input
-            type="text"
-            placeholder="Buscar por nombre, email o tipo..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="block w-full pl-10 pr-3 py-2 border border-gray-200 rounded-lg leading-5 bg-gray-50 placeholder-gray-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm transition-colors"
-          />
-        </div>
-      </div>
-
-      {/* Table */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div className="overflow-x-auto">
-          {loading ? (
-            <div className="flex justify-center items-center py-20">
-              <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-gray-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setSection('registro')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium ${
+                  section === 'registro' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600'
+                }`}
+              >
+                <Inbox className="w-4 h-4" /> Registro ({regRequests.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSection('entrenamiento')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium ${
+                  section === 'entrenamiento' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" /> Entrenamiento App ({trainingRequests.length})
+              </button>
             </div>
-          ) : (
+
+            {section === 'registro' && (
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="Todos">Estado: Todos</option>
+                <option value="Pendiente">Pendiente</option>
+                <option value="Aprobada">Aprobada</option>
+                <option value="Rechazada">Rechazada</option>
+              </select>
+            )}
+          </div>
+
+          <div className="relative w-full lg:w-72">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Buscar..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-10 text-center text-sm text-gray-500">Cargando solicitudes...</div>
+        ) : section === 'registro' ? (
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-gray-50/50 text-gray-500 text-xs uppercase tracking-wider border-b border-gray-200">
-                  <th className="px-6 py-4 font-semibold">Solicitante</th>
-                  <th className="px-6 py-4 font-semibold">Tipo</th>
-                  <th className="px-6 py-4 font-semibold">Fecha</th>
-                  <th className="px-6 py-4 font-semibold">Estado</th>
-                  <th className="px-6 py-4 font-semibold text-right">Acciones</th>
+                <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                  <th className="py-3 px-4">Solicitante</th>
+                  <th className="py-3 px-4">Tipo</th>
+                  <th className="py-3 px-4">Fecha</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-200">
-                {filteredSolicitudes.map((sol) => (
-                  <tr key={sol.id} className="hover:bg-gray-50/50 transition-colors group">
-                    <td className="px-6 py-4">
-                      <div className="flex flex-col">
-                        <span className="font-medium text-gray-900">{sol.nombre}</span>
-                        <span className="text-sm text-gray-500">{sol.email}</span>
-                      </div>
+              <tbody className="divide-y divide-gray-200 text-sm">
+                {filteredRegs.map((r) => (
+                  <tr key={r.id} className="hover:bg-gray-50">
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-gray-900">{r.nombre}</div>
+                      <div className="text-xs text-gray-500">{r.email}</div>
                     </td>
-                    <td className="px-6 py-4">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100">
-                        {sol.tipo}
+                    <td className="py-3 px-4">
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700">
+                        {r.tipo || 'General'}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-sm text-gray-500">{sol.fecha}</td>
-                    <td className="px-6 py-4">
-                      {getStatusBadge(sol.estado)}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <button
-                        onClick={() => setSelectedSolicitud(sol)}
-                        className="inline-flex items-center justify-center p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                        title="Ver Detalles"
+                    <td className="py-3 px-4 text-xs text-gray-500">{r.fecha || '-'}</td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                          r.estado === 'Aprobada'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : r.estado === 'Rechazada'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
                       >
-                        <Eye className="w-5 h-5" />
-                      </button>
+                        {r.estado || 'Pendiente'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Ver detalles"
+                          onClick={() => setSelectedReg(r)}
+                          className="p-1.5 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                        {r.estado !== 'Aprobada' && (
+                          <button
+                            type="button"
+                            title="Aprobar"
+                            onClick={() => handleUpdateRegStatus(r, 'Aprobada')}
+                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg"
+                          >
+                            <Check className="w-4 h-4" />
+                          </button>
+                        )}
+                        {r.estado !== 'Rechazada' && (
+                          <button
+                            type="button"
+                            title="Rechazar"
+                            onClick={() => handleUpdateRegStatus(r, 'Rechazada')}
+                            className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          title="Eliminar"
+                          onClick={() => handleDeleteReg(r)}
+                          className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
-                {filteredSolicitudes.length === 0 && (
+                {filteredRegs.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center">
-                      <div className="flex flex-col items-center justify-center text-gray-500">
-                        <Filter className="w-8 h-8 mb-3 text-gray-400" />
-                        <p className="text-base font-medium text-gray-900">No se encontraron solicitudes</p>
-                        <p className="text-sm mt-1">No hay solicitudes que coincidan con los filtros actuales.</p>
-                      </div>
+                    <td colSpan={5} className="py-10 text-center text-gray-500">
+                      No hay solicitudes de registro.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                  <th className="py-3 px-4">Atleta</th>
+                  <th className="py-3 px-4">Entrenador</th>
+                  <th className="py-3 px-4">Mensaje</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 text-sm">
+                {filteredTraining.map((tr) => (
+                  <tr key={tr.id} className="hover:bg-gray-50">
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-gray-900">
+                        {tr.athletes?.name || tr.athlete_id}
+                      </div>
+                      <div className="text-xs text-gray-500">{tr.athletes?.school || ''}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-gray-900">
+                        {tr.coaches?.name || tr.coach_id}
+                      </div>
+                      <div className="text-xs text-gray-500">{tr.coaches?.specialty || ''}</div>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-gray-600 max-w-[260px]">
+                      {tr.message || '-'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-medium capitalize ${
+                          tr.status === 'aprobada'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : tr.status === 'rechazada'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {tr.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        {tr.status !== 'aprobada' && (
+                          <button
+                            type="button"
+                            title="Aprobar y vincular atleta al entrenador"
+                            onClick={() => handleUpdateTrainingStatus(tr, 'aprobada')}
+                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg"
+                          >
+                            <Check className="w-4 h-4" />
+                          </button>
+                        )}
+                        {tr.status !== 'rechazada' && (
+                          <button
+                            type="button"
+                            title="Rechazar"
+                            onClick={() => handleUpdateTrainingStatus(tr, 'rechazada')}
+                            className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          title="Eliminar"
+                          onClick={() => handleDeleteTraining(tr)}
+                          className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredTraining.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-gray-500">
+                      No hay solicitudes de entrenamiento.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {/* Details Modal */}
-      {selectedSolicitud && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-              <h3 className="text-lg font-semibold text-gray-900">Detalles de la Solicitud</h3>
-              <button 
-                onClick={() => setSelectedSolicitud(null)}
-                className="text-gray-400 hover:text-gray-500 p-1 rounded-full hover:bg-gray-100 transition-colors"
+      {selectedReg && (
+        <Modal
+          onClose={() => setSelectedReg(null)}
+          title={selectedReg.nombre}
+          subtitle={`${selectedReg.tipo || 'Solicitud'} · ${selectedReg.email}`}
+          size="lg"
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => handleUpdateRegStatus(selectedReg, 'Rechazada')}
+                className="px-4 py-2 text-sm font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100"
               >
-                <XCircle className="w-5 h-5" />
+                Rechazar
               </button>
+              <button
+                type="button"
+                onClick={() => handleUpdateRegStatus(selectedReg, 'Aprobada')}
+                className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"
+              >
+                Aprobar Solicitud
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-4 text-sm">
+            <div className="p-4 bg-gray-50 rounded-xl border border-gray-200 space-y-2">
+              <p><span className="text-gray-500">Fecha:</span> {selectedReg.fecha || '-'}</p>
+              <p><span className="text-gray-500">Estado:</span> {selectedReg.estado || 'Pendiente'}</p>
+              <p><span className="text-gray-500">Detalles:</span> {selectedReg.detalles || 'Sin detalles adicionales'}</p>
             </div>
-            
-            <div className="p-6 space-y-6">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="text-xl font-bold text-gray-900">{selectedSolicitud.nombre}</h4>
-                  <p className="text-gray-500">{selectedSolicitud.email}</p>
+            <div>
+              <h4 className="font-semibold text-gray-900 mb-2">Documentos Adjuntos</h4>
+              {selectedReg.documentos && selectedReg.documentos.length > 0 ? (
+                <div className="space-y-2">
+                  {selectedReg.documentos.map((doc, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleOpenDoc(doc)}
+                      className="w-full flex items-center justify-between p-3 bg-white border border-gray-200 rounded-lg hover:border-indigo-300 text-left"
+                    >
+                      <span className="flex items-center gap-2 text-gray-800 truncate">
+                        <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span className="truncate">{doc}</span>
+                      </span>
+                      <ExternalLink className="w-4 h-4 text-gray-400 shrink-0" />
+                    </button>
+                  ))}
                 </div>
-                {getStatusBadge(selectedSolicitud.estado)}
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-gray-50 p-3 rounded-lg border border-gray-100">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">Tipo de Perfil</p>
-                  <p className="font-medium text-gray-900">{selectedSolicitud.tipo}</p>
-                </div>
-                <div className="bg-gray-50 p-3 rounded-lg border border-gray-100">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">Fecha de Solicitud</p>
-                  <p className="font-medium text-gray-900">{selectedSolicitud.fecha}</p>
-                </div>
-              </div>
-
-              {selectedSolicitud.detalles && (
-                <div>
-                  <h5 className="text-sm font-semibold text-gray-900 mb-2">Información Adicional</h5>
-                  <p className="text-sm text-gray-600 bg-gray-50 p-4 rounded-lg border border-gray-100 leading-relaxed">
-                    {selectedSolicitud.detalles}
-                  </p>
-                </div>
-              )}
-
-              {selectedSolicitud.documentos && selectedSolicitud.documentos.length > 0 && (
-                <div>
-                  <h5 className="text-sm font-semibold text-gray-900 mb-2">Documentos Adjuntos</h5>
-                  <ul className="space-y-2">
-                    {selectedSolicitud.documentos.map((doc, idx) => (
-                      <li key={idx} className="flex items-center justify-between p-3 text-sm bg-white border border-gray-200 rounded-lg hover:border-indigo-300 hover:shadow-sm transition-all cursor-pointer group">
-                        <div className="flex items-center gap-3">
-                          <div className="p-2 bg-indigo-50 text-indigo-600 rounded-md group-hover:bg-indigo-100 transition-colors">
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
-                          </div>
-                          <span className="font-medium text-gray-700 group-hover:text-indigo-700 transition-colors">{doc}</span>
-                        </div>
-                        <span className="text-indigo-600 text-xs font-medium opacity-0 group-hover:opacity-100 transition-opacity">Ver</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-3">
-              {selectedSolicitud.estado === 'Pendiente' ? (
-                <>
-                  <button 
-                    onClick={() => handleStatusChange(selectedSolicitud.id, 'Rechazada')}
-                    className="px-4 py-2 text-sm font-medium text-red-700 bg-red-100 hover:bg-red-200 rounded-lg transition-colors"
-                  >
-                    Rechazar
-                  </button>
-                  <button 
-                    onClick={() => handleStatusChange(selectedSolicitud.id, 'Aprobada')}
-                    className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm hover:shadow rounded-lg transition-all"
-                  >
-                    Aprobar Solicitud
-                  </button>
-                </>
               ) : (
-                <button 
-                  onClick={() => setSelectedSolicitud(null)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-sm rounded-lg transition-all"
-                >
-                  Cerrar
-                </button>
+                <p className="text-gray-500">Sin documentos adjuntos.</p>
               )}
             </div>
           </div>
-        </div>
+        </Modal>
+      )}
+
+      {showNewRegModal && (
+        <NewRegModal onClose={() => setShowNewRegModal(false)} onSave={handleCreateReg} />
       )}
     </div>
+  );
+}
+
+function NewRegModal({
+  onClose,
+  onSave,
+}: {
+  onClose: () => void;
+  onSave: (payload: Partial<RegRequest>) => Promise<void>;
+}) {
+  const [nombre, setNombre] = useState('');
+  const [email, setEmail] = useState('');
+  const [tipo, setTipo] = useState('Entrenador');
+  const [detalles, setDetalles] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nombre.trim() || !email.trim()) return;
+    setSaving(true);
+    await onSave({
+      nombre: nombre.trim(),
+      email: email.trim(),
+      tipo,
+      detalles: detalles.trim() || null,
+      estado: 'Pendiente',
+      fecha: new Date().toISOString().slice(0, 10),
+    });
+    setSaving(false);
+  };
+
+  return (
+    <Modal
+      onClose={onClose}
+      title="Nueva Solicitud de Registro"
+      size="md"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="new-reg-form"
+            disabled={saving || !nombre.trim() || !email.trim()}
+            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {saving ? 'Guardando...' : 'Crear'}
+          </button>
+        </>
+      }
+    >
+      <form id="new-reg-form" onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Nombre *</label>
+          <input
+            type="text"
+            required
+            value={nombre}
+            onChange={(e) => setNombre(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Email *</label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Tipo</label>
+            <select
+              value={tipo}
+              onChange={(e) => setTipo(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="Entrenador">Entrenador</option>
+              <option value="Club">Club</option>
+              <option value="Colegio">Colegio</option>
+              <option value="Deportista">Deportista</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Detalles</label>
+          <textarea
+            rows={3}
+            value={detalles}
+            onChange={(e) => setDetalles(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+      </form>
+    </Modal>
   );
 }

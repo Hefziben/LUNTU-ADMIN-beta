@@ -1,671 +1,786 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, User, Mail, Phone, FileText, X, Search, Filter, CheckCircle2, Loader2, Eye, Award, Clock, Briefcase, Star, ShieldCheck, FileType } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Plus,
+  Search,
+  Edit2,
+  Trash2,
+  FileText,
+  CheckCircle,
+  XCircle,
+  Clock,
+  Star,
+  Upload,
+  Sparkles,
+  ExternalLink,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { uploadAvatar, uploadCoachDocument, getDocumentSignedUrl } from '../lib/storage';
+import { Modal } from './ui/Modal';
+import { ToastBanner, useToast } from './ui/Toast';
+
+interface Coach {
+  id: string;
+  profile_id?: string | null;
+  club_id?: string | null;
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  specialty?: string | null;
+  affiliation?: string | null;
+  experience?: string | null;
+  bio?: string | null;
+  image_url?: string | null;
+  rating?: number | null;
+  id_card_url?: string | null;
+  certificate_url?: string | null;
+  verification_status?: string | null;
+  subscription_plan?: string | null;
+  subscription_status?: string | null;
+  promax_trial_start?: string | null;
+  promax_trial_end?: string | null;
+  user_profiles?: {
+    name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    bio?: string | null;
+  } | null;
+}
 
 export function Entrenadores() {
-  const [entrenadores, setEntrenadores] = useState<any[]>([]);
+  const [entrenadores, setEntrenadores] = useState<Coach[]>([]);
+  const [disciplines, setDisciplines] = useState<{ id: string; label: string }[]>([]);
+  const [clubs, setClubs] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isViewModalOpen, setIsViewModalOpen] = useState(false);
-  const [editingEntrenador, setEditingEntrenador] = useState<any>(null);
-  const [viewingEntrenador, setViewingEntrenador] = useState<any>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [toastMessage, setToastMessage] = useState<{title: string, type: 'success' | 'error'} | null>(null);
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pendiente' | 'aprobado' | 'rechazado'>('all');
+
+  const [showModal, setShowModal] = useState(false);
+  const [editingCoach, setEditingCoach] = useState<Coach | null>(null);
+
+  const { toast, showToast, clearToast } = useToast();
 
   useEffect(() => {
-    fetchCoaches();
+    fetchData();
   }, []);
 
-  const fetchCoaches = async () => {
+  const normalizeCoach = (raw: any): Coach => ({
+    ...raw,
+    name: raw.name || raw.user_profiles?.name || 'Sin nombre',
+    email: raw.email || raw.user_profiles?.email || '',
+    phone: raw.phone || raw.user_profiles?.phone || '',
+    bio: raw.bio || raw.user_profiles?.bio || '',
+    verification_status: raw.verification_status || 'pendiente',
+    subscription_plan: raw.subscription_plan || 'basico',
+    subscription_status: raw.subscription_status || 'active',
+  });
+
+  async function fetchData() {
     setLoading(true);
     try {
-      // Fetch coaches joining with user_profiles via profile_id
-      const { data, error } = await supabase
-        .from('coaches')
-        .select('*, user_profiles(name, email, phone,bio)')
-        .order('name', { ascending: true });
+      const [coachesRes, discRes, clubsRes] = await Promise.all([
+        supabase
+          .from('coaches')
+          .select('*, user_profiles(name, email, phone, bio)')
+          .order('name', { ascending: true }),
+        supabase.from('disciplines').select('id, label').order('label', { ascending: true }),
+        supabase.from('clubs').select('id, name').order('name', { ascending: true }),
+      ]);
 
-        console.log('coaches', data);
-        
-
-      if (error) {
-        console.error('Error fetching coaches:', error);
-        showToast('Error al cargar entrenadores', 'error');
+      if (coachesRes.error) {
+        // Fallback without join if FK is absent
+        const fallback = await supabase.from('coaches').select('*').order('name', { ascending: true });
+        if (fallback.error) throw fallback.error;
+        setEntrenadores((fallback.data || []).map(normalizeCoach));
       } else {
-        // Map data to use values from user_profiles
-        const mappedData = data?.map(coach => ({
-          ...coach,
-          name: coach.user_profiles?.name || coach.name,
-          email: coach.user_profiles?.email || coach.email,
-          phone: coach.user_profiles?.phone,
-          bio: coach.user_profiles?.bio
-        }));
-        setEntrenadores(mappedData || []);
+        setEntrenadores((coachesRes.data || []).map(normalizeCoach));
       }
-    } catch (e) {
-      console.error('Exception fetching coaches:', e);
-      showToast('Error de conexión', 'error');
+
+      if (!discRes.error) setDisciplines(discRes.data || []);
+      if (!clubsRes.error) setClubs(clubsRes.data || []);
+    } catch (err: any) {
+      console.error('Error fetching coaches:', err);
+      showToast('error', `Error al cargar entrenadores: ${err.message}`);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  };
+  }
 
-  const showToast = (title: string, type: 'success' | 'error') => {
-    setToastMessage({ title, type });
-    setTimeout(() => setToastMessage(null), 3000);
-  };
-
-  const handleDelete = async (id: string) => {
-    if (window.confirm('¿Eliminar entrenador?')) {
-      const { error } = await supabase.from('coaches').delete().eq('id', id);
-      if (!error) {
-        setEntrenadores(entrenadores.filter(e => e.id !== id));
-        showToast('Entrenador eliminado correctamente', 'success');
-      } else {
-        console.error('Delete error:', error);
-        showToast('Error al eliminar entrenador', 'error');
-      }
-    }
-  };
-
-  const handleEdit = (entrenador: any) => {
-    setEditingEntrenador(entrenador);
-    setIsModalOpen(true);
-  };
-
-  const handleView = (entrenador: any) => {
-    setViewingEntrenador(entrenador);
-    setIsViewModalOpen(true);
-  };
-
-  const handleSave = async (newEntrenador: any) => {
-    if (editingEntrenador) {
-      const { data, error } = await supabase
-        .from('coaches')
-        .update(newEntrenador)
-        .eq('id', editingEntrenador.id)
-        .select('*, user_profiles(name, email, phone,bio)');
-
-      if (!error && data) {
-        const updated = {
-            ...data[0],
-            name: data[0].user_profiles?.name || data[0].name,
-            email: data[0].user_profiles?.email || data[0].email,
-            phone: data[0].user_profiles?.phone || data[0].phone,
-            bio: data[0].user_profiles?.bio
-        };
-        setEntrenadores(entrenadores.map(e => e.id === editingEntrenador.id ? updated : e));
-        setIsModalOpen(false);
-        setEditingEntrenador(null);
-        showToast('Entrenador actualizado exitosamente', 'success');
-      } else {
-        console.error('Update error:', error);
-        showToast('Error al actualizar entrenador', 'error');
-      }
+  const handleOpenDocument = async (urlOrPath?: string | null) => {
+    if (!urlOrPath) return;
+    const signed = await getDocumentSignedUrl(urlOrPath);
+    if (signed) {
+      window.open(signed, '_blank', 'noopener,noreferrer');
     } else {
-      const { data, error } = await supabase.from('coaches').insert([newEntrenador]).select('*, user_profiles(name, email, phone,bio)');
-
-      if (!error && data) {
-        const created = {
-            ...data[0],
-            name: data[0].user_profiles?.name || data[0].name,
-            email: data[0].user_profiles?.email || data[0].email,
-            phone: data[0].user_profiles?.phone || data[0].phone,
-             bio: data[0].user_profiles?.bio
-        };
-        setEntrenadores([created, ...entrenadores]);
-        setIsModalOpen(false);
-        showToast('Entrenador creado exitosamente', 'success');
-      } else {
-        console.error('Insert error:', error);
-        showToast('Error al crear entrenador en la base de datos', 'error');
-      }
+      showToast('error', 'No se pudo generar el enlace del documento.');
     }
   };
 
-  const filteredEntrenadores = entrenadores.filter(e => 
-    (e.name?.toLowerCase() || '').includes(searchQuery.toLowerCase()) ||
-    (e.email?.toLowerCase() || '').includes(searchQuery.toLowerCase()) ||
-    (e.specialty?.toLowerCase() || '').includes(searchQuery.toLowerCase()) ||
-    (e.affiliation?.toLowerCase() || '').includes(searchQuery.toLowerCase())
-  );
+  const handleQuickVerification = async (coach: Coach, status: 'aprobado' | 'rechazado') => {
+    try {
+      const { error } = await supabase
+        .from('coaches')
+        .update({ verification_status: status })
+        .eq('id', coach.id);
+      if (error) throw error;
+      setEntrenadores((prev) =>
+        prev.map((c) => (c.id === coach.id ? { ...c, verification_status: status } : c))
+      );
+      showToast(
+        'success',
+        status === 'aprobado' ? `${coach.name} verificado.` : `Verificación de ${coach.name} rechazada.`
+      );
+    } catch (err: any) {
+      showToast('error', `Error al actualizar verificación: ${err.message}`);
+    }
+  };
+
+  const handleSave = async (payload: Partial<Coach>) => {
+    try {
+      if (editingCoach) {
+        const { data, error } = await supabase
+          .from('coaches')
+          .update(payload)
+          .eq('id', editingCoach.id)
+          .select('*, user_profiles(name, email, phone, bio)')
+          .single();
+        if (error) throw error;
+        const normalized = normalizeCoach(data);
+        setEntrenadores((prev) => prev.map((c) => (c.id === editingCoach.id ? normalized : c)));
+        showToast('success', 'Entrenador actualizado correctamente.');
+      } else {
+        const { data, error } = await supabase
+          .from('coaches')
+          .insert([payload])
+          .select('*, user_profiles(name, email, phone, bio)')
+          .single();
+        if (error) throw error;
+        setEntrenadores((prev) => [normalizeCoach(data), ...prev]);
+        showToast('success', 'Entrenador creado correctamente.');
+      }
+      setShowModal(false);
+      setEditingCoach(null);
+    } catch (err: any) {
+      showToast('error', `Error al guardar entrenador: ${err.message}`);
+    }
+  };
+
+  const handleDelete = async (coach: Coach) => {
+    if (!window.confirm(`¿Eliminar al entrenador "${coach.name}"?`)) return;
+    try {
+      const { error } = await supabase.from('coaches').delete().eq('id', coach.id);
+      if (error) throw error;
+      setEntrenadores((prev) => prev.filter((c) => c.id !== coach.id));
+      showToast('success', 'Entrenador eliminado.');
+    } catch (err: any) {
+      showToast('error', `Error al eliminar entrenador: ${err.message}`);
+    }
+  };
+
+  const filtered = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return entrenadores.filter((e) => {
+      const matchesStatus =
+        statusFilter === 'all' || (e.verification_status || 'pendiente') === statusFilter;
+      const matchesSearch =
+        !q ||
+        (e.name || '').toLowerCase().includes(q) ||
+        (e.email || '').toLowerCase().includes(q) ||
+        (e.specialty || '').toLowerCase().includes(q) ||
+        (e.affiliation || '').toLowerCase().includes(q);
+      return matchesStatus && matchesSearch;
+    });
+  }, [entrenadores, searchTerm, statusFilter]);
 
   return (
-    <div className="space-y-6 relative">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className={`fixed top-4 right-4 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border ${toastMessage.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'} animate-in slide-in-from-top-2 fade-in duration-300`}>
-          <CheckCircle2 className="w-5 h-5" />
-          <p className="font-medium text-sm">{toastMessage.title}</p>
-        </div>
-      )}
+    <div className="space-y-6">
+      <ToastBanner toast={toast} onClose={clearToast} />
 
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Gestión de Entrenadores</h2>
-          <p className="text-sm text-gray-500 mt-1">Administra los entrenadores registrados en la plataforma.</p>
+          <h2 className="text-2xl font-bold text-gray-900">Entrenadores</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Verificación de identidad, documentos firmados y suscripciones Luntu AI (Básico / ProMax).
+          </p>
         </div>
-        <button 
+        <button
+          type="button"
           onClick={() => {
-            setEditingEntrenador(null);
-            setIsModalOpen(true);
+            setEditingCoach(null);
+            setShowModal(true);
           }}
-          className="bg-indigo-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-indigo-700 flex items-center gap-2 shadow-sm transition-colors"
+          className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors w-fit"
         >
           <Plus className="w-4 h-4" />
           Nuevo Entrenador
         </button>
       </div>
 
-      {/* Search */}
-      <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200">
-        <div className="relative w-full sm:w-96">
-          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-            <Search className="h-4 w-4 text-gray-400" />
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg w-fit">
+            {(
+              [
+                { id: 'all', label: 'Todos' },
+                { id: 'pendiente', label: 'Pendientes' },
+                { id: 'aprobado', label: 'Aprobados' },
+                { id: 'rechazado', label: 'Rechazados' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setStatusFilter(f.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  statusFilter === f.id
+                    ? 'bg-white text-indigo-700 shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
           </div>
-          <input
-            type="text"
-            placeholder="Buscar por nombre, email, especialidad..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="block w-full pl-10 pr-3 py-2 border border-gray-200 rounded-lg leading-5 bg-gray-50 placeholder-gray-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm transition-colors"
-          />
-        </div>
-      </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+          <div className="relative w-full md:w-72">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Buscar por nombre, email o deporte..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+        </div>
+
         <div className="overflow-x-auto">
-          {loading ? (
-            <div className="flex justify-center items-center py-20">
-              <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
-            </div>
-          ) : (
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-gray-50/50 text-gray-500 text-xs uppercase tracking-wider border-b border-gray-200">
-                  <th className="px-6 py-4 font-semibold">Nombre</th>
-                  <th className="px-6 py-4 font-semibold">Contacto</th>
-                  <th className="px-6 py-4 font-semibold">Especialidad</th>
-                  <th className="px-6 py-4 font-semibold">Experiencia</th>
-                  <th className="px-6 py-4 font-semibold">Afiliación</th>
-                  <th className="px-6 py-4 font-semibold">Rating</th>
-                  <th className="px-6 py-4 font-semibold">Estado</th>
-                  <th className="px-6 py-4 font-semibold text-right">Acciones</th>
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                <th className="py-3 px-4">Entrenador</th>
+                <th className="py-3 px-4">Especialidad / Afiliación</th>
+                <th className="py-3 px-4">Documentos</th>
+                <th className="py-3 px-4">Plan IA</th>
+                <th className="py-3 px-4">Verificación</th>
+                <th className="py-3 px-4 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200 text-sm">
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-gray-500">
+                    Cargando entrenadores...
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200">
-                {filteredEntrenadores.map((entrenador) => (
-                  <tr key={entrenador.id} className="hover:bg-gray-50/50 transition-colors group">
-                    <td className="px-6 py-4 font-medium text-gray-900 flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center text-indigo-600 shrink-0 overflow-hidden border border-gray-100">
-                        {entrenador.image_url ? (
-                          <img src={entrenador.image_url} alt={entrenador.name} className="w-full h-full object-cover" />
+              ) : filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-gray-500">
+                    No se encontraron entrenadores.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((coach) => (
+                  <tr key={coach.id} className="hover:bg-gray-50 transition-colors">
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-3">
+                        {coach.image_url ? (
+                          <img
+                            src={coach.image_url}
+                            alt={coach.name}
+                            className="w-9 h-9 rounded-full object-cover border border-gray-200 shrink-0"
+                          />
                         ) : (
-                          <User className="w-5 h-5" />
+                          <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-semibold text-xs flex items-center justify-center shrink-0">
+                            {(coach.name || 'E').slice(0, 2).toUpperCase()}
+                          </div>
                         )}
+                        <div className="min-w-0">
+                          <div className="font-medium text-gray-900 flex items-center gap-1.5">
+                            <span className="truncate max-w-[170px]">{coach.name}</span>
+                            {coach.rating != null && (
+                              <span className="inline-flex items-center gap-0.5 text-xs text-amber-600 font-medium">
+                                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                {coach.rating}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-gray-500 truncate max-w-[200px]">
+                            {coach.email || coach.phone || 'Sin contacto'}
+                          </div>
+                        </div>
                       </div>
-                      <span className="truncate max-w-[150px]">{entrenador.name}</span>
                     </td>
-                    <td className="px-6 py-4">
-                      <div className="flex flex-col gap-1 text-sm text-gray-500">
-                        <span className="flex items-center gap-1"><Mail className="w-3.5 h-3.5 text-gray-400" /> {entrenador.email}</span>
-                        <span className="flex items-center gap-1"><Phone className="w-3.5 h-3.5 text-gray-400" /> {entrenador.phone}</span>
+
+                    <td className="py-3 px-4">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700">
+                        {coach.specialty || 'General'}
+                      </span>
+                      <div className="text-xs text-gray-500 mt-0.5 truncate max-w-[160px]">
+                        {coach.affiliation || coach.experience || '-'}
                       </div>
                     </td>
-                    <td className="px-6 py-4">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-gray-100 text-gray-800 border border-gray-200">
-                        {entrenador.specialty}
+
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {coach.id_card_url ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDocument(coach.id_card_url)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded-md hover:bg-blue-100"
+                          >
+                            <FileText className="w-3 h-3" /> ID <ExternalLink className="w-2.5 h-2.5" />
+                          </button>
+                        ) : (
+                          <span className="text-xs text-gray-400">Sin ID</span>
+                        )}
+                        {coach.certificate_url ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDocument(coach.certificate_url)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-purple-50 text-purple-700 border border-purple-200 rounded-md hover:bg-purple-100"
+                          >
+                            <FileText className="w-3 h-3" /> Cert. <ExternalLink className="w-2.5 h-2.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-4">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                          coach.subscription_plan === 'promax'
+                            ? 'bg-violet-100 text-violet-700'
+                            : 'bg-gray-100 text-gray-700'
+                        }`}
+                      >
+                        {coach.subscription_plan === 'promax' && <Sparkles className="w-3 h-3" />}
+                        {coach.subscription_plan === 'promax' ? 'ProMax' : 'Básico'}
+                      </span>
+                      <div className="text-[11px] text-gray-400 mt-0.5 capitalize">
+                        {coach.subscription_status || 'active'}
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-4">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium capitalize ${
+                          coach.verification_status === 'aprobado'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : coach.verification_status === 'rechazado'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {coach.verification_status === 'aprobado' ? (
+                          <CheckCircle className="w-3 h-3" />
+                        ) : coach.verification_status === 'rechazado' ? (
+                          <XCircle className="w-3 h-3" />
+                        ) : (
+                          <Clock className="w-3 h-3" />
+                        )}
+                        {coach.verification_status || 'pendiente'}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-gray-500 text-sm">{entrenador.experience}</td>
-                    <td className="px-6 py-4 text-gray-500 text-sm">{entrenador.affiliation}</td>
-                    <td className="px-6 py-4">
-                        <div className="flex items-center gap-1 text-amber-500">
-                            <Star className="w-3.5 h-3.5 fill-current" />
-                            <span className="text-sm font-medium text-gray-700">{entrenador.rating}</span>
-                        </div>
-                    </td>
-                    <td className="px-6 py-4">
-                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                            entrenador.verification_status === 'verified' ? 'bg-emerald-100 text-emerald-800' :
-                            entrenador.verification_status === 'rejected' ? 'bg-red-100 text-red-800' :
-                            'bg-amber-100 text-amber-800'
-                        }`}>
-                            {entrenador.verification_status || 'pending'}
-                        </span>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        {coach.verification_status !== 'aprobado' && (
+                          <button
+                            type="button"
+                            title="Aprobar verificación"
+                            onClick={() => handleQuickVerification(coach, 'aprobado')}
+                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                          >
+                            <CheckCircle className="w-4 h-4" />
+                          </button>
+                        )}
+                        {coach.verification_status !== 'rechazado' && (
+                          <button
+                            type="button"
+                            title="Rechazar verificación"
+                            onClick={() => handleQuickVerification(coach, 'rechazado')}
+                            className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                          >
+                            <XCircle className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
-                          onClick={() => handleView(entrenador)}
-                          title="Ver Detalles"
-                          className="p-1.5 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 transition-colors"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleEdit(entrenador)}
-                          className="p-1.5 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 transition-colors edit-btn" title="Editar"
+                          type="button"
+                          title="Editar"
+                          onClick={() => {
+                            setEditingCoach(coach);
+                            setShowModal(true);
+                          }}
+                          className="p-1.5 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => handleDelete(entrenador.id)}
-                          className="p-1.5 text-gray-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors delete-btn"
+                          type="button"
                           title="Eliminar"
+                          onClick={() => handleDelete(coach)}
+                          className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </td>
                   </tr>
-                ))}
-                {filteredEntrenadores.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="px-6 py-12 text-center">
-                      <div className="flex flex-col items-center justify-center text-gray-500">
-                        <Filter className="w-8 h-8 mb-3 text-gray-400" />
-                        <p className="text-base font-medium text-gray-900">No se encontraron entrenadores</p>
-                        <p className="text-sm mt-1">No hay entrenadores que coincidan con la búsqueda.</p>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {isModalOpen && (
-        <NewEntrenadorModal 
+      {showModal && (
+        <CoachModal
+          initialData={editingCoach}
+          disciplines={disciplines}
+          clubs={clubs}
           onClose={() => {
-            setIsModalOpen(false);
-            setEditingEntrenador(null);
-          }} 
-          onSave={handleSave}
-          initialData={editingEntrenador}
-        />
-      )}
-
-      {isViewModalOpen && viewingEntrenador && (
-        <ViewEntrenadorModal
-          entrenador={viewingEntrenador}
-          onClose={() => {
-            setIsViewModalOpen(false);
-            setViewingEntrenador(null);
+            setShowModal(false);
+            setEditingCoach(null);
           }}
+          onSave={handleSave}
         />
       )}
     </div>
   );
 }
 
-function ViewEntrenadorModal({ entrenador, onClose }: { entrenador: any, onClose: () => void }) {
-    return (
-        <div className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
-                <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-                    <h3 className="text-lg font-semibold text-gray-900">Detalles del Entrenador</h3>
-                    <button onClick={onClose} className="text-gray-400 hover:text-gray-500 p-1 rounded-full hover:bg-gray-100 transition-colors">
-                        <X className="w-5 h-5" />
-                    </button>
-                </div>
+function CoachModal({
+  initialData,
+  disciplines,
+  clubs,
+  onClose,
+  onSave,
+}: {
+  initialData: Coach | null;
+  disciplines: { id: string; label: string }[];
+  clubs: { id: string; name: string }[];
+  onClose: () => void;
+  onSave: (payload: Partial<Coach>) => Promise<void>;
+}) {
+  const [name, setName] = useState(initialData?.name || '');
+  const [email, setEmail] = useState(initialData?.email || '');
+  const [phone, setPhone] = useState(initialData?.phone || '');
+  const [specialty, setSpecialty] = useState(initialData?.specialty || disciplines[0]?.label || '');
+  const [affiliation, setAffiliation] = useState(initialData?.affiliation || '');
+  const [clubId, setClubId] = useState(initialData?.club_id || '');
+  const [experience, setExperience] = useState(initialData?.experience || '');
+  const [rating, setRating] = useState(initialData?.rating?.toString() || '5.0');
+  const [bio, setBio] = useState(initialData?.bio || '');
+  const [imageUrl, setImageUrl] = useState(initialData?.image_url || '');
+  const [idCardUrl, setIdCardUrl] = useState(initialData?.id_card_url || '');
+  const [certificateUrl, setCertificateUrl] = useState(initialData?.certificate_url || '');
+  const [verificationStatus, setVerificationStatus] = useState(
+    initialData?.verification_status || 'pendiente'
+  );
+  const [subscriptionPlan, setSubscriptionPlan] = useState(
+    initialData?.subscription_plan || 'basico'
+  );
+  const [subscriptionStatus, setSubscriptionStatus] = useState(
+    initialData?.subscription_status || 'active'
+  );
+  const [promaxTrialEnd, setPromaxTrialEnd] = useState(
+    initialData?.promax_trial_end ? initialData.promax_trial_end.slice(0, 10) : ''
+  );
 
-                <div className="p-6 overflow-y-auto flex-1">
-                    <div className="flex flex-col md:flex-row gap-6 mb-8">
-                        <div className="w-24 h-24 rounded-2xl bg-indigo-50 flex items-center justify-center text-indigo-600 shrink-0 overflow-hidden border-2 border-indigo-100 shadow-sm">
-                            {entrenador.image_url ? (
-                                <img src={entrenador.image_url} alt={entrenador.name} className="w-full h-full object-cover" />
-                            ) : (
-                                <User className="w-10 h-10" />
-                            )}
-                        </div>
-                        <div className="flex-1 space-y-2">
-                            <div className="flex items-center justify-between">
-                                <h2 className="text-2xl font-bold text-gray-900">{entrenador.name}</h2>
-                                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                                    entrenador.verification_status === 'verified' ? 'bg-emerald-100 text-emerald-800' :
-                                    entrenador.verification_status === 'rejected' ? 'bg-red-100 text-red-800' :
-                                    'bg-amber-100 text-amber-800'
-                                }`}>
-                                    {entrenador.verification_status || 'pending'}
-                                </span>
-                            </div>
-                            <div className="flex flex-wrap gap-4 text-sm text-gray-600">
-                                <div className="flex items-center gap-1.5">
-                                    <Award className="w-4 h-4 text-indigo-500" />
-                                    {entrenador.specialty}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                    <Briefcase className="w-4 h-4 text-indigo-500" />
-                                    {entrenador.affiliation}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                    <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
-                                    {entrenador.rating} Rating
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+  const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        <div className="space-y-4">
-                            <h4 className="text-sm font-bold text-gray-900 uppercase tracking-wider">Información de Contacto</h4>
-                            <div className="space-y-3">
-                                <div className="flex items-center gap-3 text-gray-600">
-                                    <Mail className="w-4 h-4" />
-                                    <span>{entrenador.email}</span>
-                                </div>
-                                <div className="flex items-center gap-3 text-gray-600">
-                                    <Phone className="w-4 h-4" />
-                                    <span>{entrenador.phone}</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="space-y-4">
-                            <h4 className="text-sm font-bold text-gray-900 uppercase tracking-wider">Trayectoria</h4>
-                            <div className="space-y-3">
-                                <div className="flex items-center gap-3 text-gray-600">
-                                    <Clock className="w-4 h-4" />
-                                    <span>Experiencia: {entrenador.experience}</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="md:col-span-2 space-y-4">
-                            <h4 className="text-sm font-bold text-gray-900 uppercase tracking-wider">Biografía</h4>
-                            <p className="text-gray-600 bg-gray-50 p-4 rounded-xl text-sm leading-relaxed border border-gray-100">
-                                {entrenador.bio || 'Sin biografía disponible.'}
-                            </p>
-                        </div>
-
-                        <div className="md:col-span-2 space-y-4">
-                            <h4 className="text-sm font-bold text-gray-900 uppercase tracking-wider">Documentación</h4>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                {entrenador.id_card_url ? (
-                                    <a
-                                        href={entrenador.id_card_url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="flex items-center gap-3 p-3 rounded-xl border bg-white border-gray-200 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
-                                    >
-                                        <div className="p-2 bg-gray-100 rounded-lg text-gray-500">
-                                            <ShieldCheck className="w-5 h-5" />
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-sm font-medium text-gray-900">Documento Identidad</p>
-                                            <p className="text-xs text-gray-500 truncate">Ver Documento</p>
-                                        </div>
-                                    </a>
-                                ) : (
-                                    <div className="flex items-center gap-3 p-3 rounded-xl border bg-gray-50 border-gray-100 opacity-50">
-                                        <div className="p-2 bg-gray-100 rounded-lg text-gray-500">
-                                            <ShieldCheck className="w-5 h-5" />
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-sm font-medium text-gray-900">Documento Identidad</p>
-                                            <p className="text-xs text-gray-500 truncate">No disponible</p>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {entrenador.certificate_url ? (
-                                    <a
-                                        href={entrenador.certificate_url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="flex items-center gap-3 p-3 rounded-xl border bg-white border-gray-200 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
-                                    >
-                                        <div className="p-2 bg-gray-100 rounded-lg text-gray-500">
-                                            <FileType className="w-5 h-5" />
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-sm font-medium text-gray-900">Certificado / Licencia</p>
-                                            <p className="text-xs text-gray-500 truncate">Ver Documento</p>
-                                        </div>
-                                    </a>
-                                ) : (
-                                    <div className="flex items-center gap-3 p-3 rounded-xl border bg-gray-50 border-gray-100 opacity-50">
-                                        <div className="p-2 bg-gray-100 rounded-lg text-gray-500">
-                                            <FileType className="w-5 h-5" />
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-sm font-medium text-gray-900">Certificado / Licencia</p>
-                                            <p className="text-xs text-gray-500 truncate">No disponible</p>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end">
-                    <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-sm rounded-lg transition-all">
-                        Cerrar
-                    </button>
-                </div>
-            </div>
-        </div>
-    );
-}
-
-function NewEntrenadorModal({ onClose, onSave, initialData }: { onClose: () => void, onSave: (entrenador: any) => void, initialData?: any }) {
-  const [formData, setFormData] = useState({
-    name: initialData?.name || '',
-    email: initialData?.email || '',
-    phone: initialData?.phone || '',
-    specialty: initialData?.specialty || '',
-    affiliation: initialData?.affiliation || '',
-    experience: initialData?.experience || '',
-    bio: initialData?.bio || '',
-    image_url: initialData?.image_url || '',
-    rating: initialData?.rating || '5.0',
-    id_card_url: initialData?.id_card_url || '',
-    certificate_url: initialData?.certificate_url || '',
-    verification_status: initialData?.verification_status || 'pending'
-  });
-  const [disciplines, setDisciplines] = useState<any[]>([]);
-
-  useEffect(() => {
-    supabase.from('disciplines').select('label').then(({ data }) => {
-        if (data) {
-            setDisciplines(data);
-            if (!initialData && data.length > 0 && !formData.specialty) {
-                setFormData(prev => ({ ...prev, specialty: data[0].label }));
-            }
-        }
-    });
-  }, [initialData]);
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+  const handleUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: 'avatar' | 'id_card' | 'certificate'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      if (kind === 'avatar') {
+        const url = await uploadAvatar(file, 'coach');
+        setImageUrl(url);
+      } else {
+        const url = await uploadCoachDocument(
+          file,
+          initialData?.profile_id || initialData?.id || 'admin',
+          kind
+        );
+        if (kind === 'id_card') setIdCardUrl(url);
+        else setCertificateUrl(url);
+      }
+    } catch (err: any) {
+      alert(`Error al subir archivo: ${err.message}`);
+    } finally {
+      setUploading(false);
+    }
   };
 
-  const handleSave = () => {
-    if (!formData.name || !formData.email) return;
-    onSave(formData);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSaving(true);
+    const parsedRating = parseFloat(rating);
+    await onSave({
+      name: name.trim(),
+      email: email.trim() || null,
+      phone: phone.trim() || null,
+      specialty: specialty || null,
+      affiliation: affiliation.trim() || null,
+      club_id: clubId || null,
+      experience: experience.trim() || null,
+      rating: Number.isFinite(parsedRating) ? parsedRating : 5.0,
+      bio: bio.trim() || null,
+      image_url: imageUrl || null,
+      id_card_url: idCardUrl || null,
+      certificate_url: certificateUrl || null,
+      verification_status: verificationStatus,
+      subscription_plan: subscriptionPlan,
+      subscription_status: subscriptionStatus,
+      promax_trial_end: promaxTrialEnd ? new Date(promaxTrialEnd).toISOString() : null,
+    });
+    setSaving(false);
   };
 
   return (
-    <div className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
-        <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-          <h3 className="text-lg font-semibold text-gray-900">{initialData ? 'Editar Entrenador' : 'Nuevo Entrenador'}</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-500 p-1 rounded-full hover:bg-gray-100 transition-colors">
-            <X className="w-5 h-5" />
+    <Modal
+      onClose={onClose}
+      title={initialData ? 'Editar Entrenador' : 'Nuevo Entrenador'}
+      size="xl"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+          >
+            Cancelar
           </button>
-        </div>
-        
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-2 md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700">Nombre Completo</label>
-              <input 
-                type="text" 
-                name="name"
-                id="coach-name"
-                value={formData.name}
-                onChange={handleChange}
-                placeholder="Ej: Carlos Ruiz"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
+          <button
+            type="submit"
+            form="coach-form"
+            disabled={saving || uploading || !name.trim()}
+            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {saving ? 'Guardando...' : initialData ? 'Guardar Cambios' : 'Crear Entrenador'}
+          </button>
+        </>
+      }
+    >
+      <form id="coach-form" onSubmit={handleSubmit} className="space-y-4">
+        <div className="flex items-center gap-4">
+          {imageUrl ? (
+            <img src={imageUrl} alt={name} className="w-16 h-16 rounded-full object-cover border border-gray-200" />
+          ) : (
+            <div className="w-16 h-16 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+              {(name || 'E').slice(0, 2).toUpperCase()}
             </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Correo Electrónico</label>
-              <input 
-                type="email" 
-                name="email"
-                value={formData.email}
-                onChange={handleChange}
-                placeholder="Ej: carlos@luntu.com"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Teléfono</label>
-              <input 
-                type="tel" 
-                name="phone"
-                value={formData.phone}
-                onChange={handleChange}
-                placeholder="Ej: +507 6123-4567"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Especialidad</label>
-              <select 
-                name="specialty"
-                value={formData.specialty}
-                onChange={handleChange}
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none bg-white transition-shadow"
-              >
-                <option value="">Seleccionar especialidad</option>
-                {disciplines.map(d => (
-                  <option key={d.label} value={d.label}>{d.label}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Afiliación (Club/Colegio)</label>
-              <input 
-                type="text"
-                name="affiliation"
-                value={formData.affiliation}
-                onChange={handleChange}
-                placeholder="Ej: Club Deportivo LUNTU"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Experiencia</label>
-              <input
-                type="text"
-                name="experience"
-                value={formData.experience}
-                onChange={handleChange}
-                placeholder="Ej: 5 años, Senior, etc."
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Calificación (Rating)</label>
-              <input
-                type="text"
-                name="rating"
-                value={formData.rating}
-                onChange={handleChange}
-                placeholder="Ej: 4.8"
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2 md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700">Biografía</label>
-              <textarea
-                name="bio"
-                value={formData.bio}
-                onChange={handleChange}
-                rows={3}
-                placeholder="Breve descripción del entrenador..."
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow resize-none"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">URL Imagen de Perfil</label>
-              <input
-                type="text"
-                name="image_url"
-                value={formData.image_url}
-                onChange={handleChange}
-                placeholder="https://..."
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">Estado de Verificación</label>
-              <select
-                name="verification_status"
-                value={formData.verification_status}
-                onChange={handleChange}
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none bg-white transition-shadow"
-              >
-                <option value="pending">Pendiente</option>
-                <option value="verified">Verificado</option>
-                <option value="rejected">Rechazado</option>
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">URL Documento Identidad</label>
-              <input
-                type="text"
-                name="id_card_url"
-                value={formData.id_card_url}
-                onChange={handleChange}
-                placeholder="https://..."
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700">URL Certificado / Licencia</label>
-              <input
-                type="text"
-                name="certificate_url"
-                value={formData.certificate_url}
-                onChange={handleChange}
-                placeholder="https://..."
-                className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-shadow"
-              />
-            </div>
+          )}
+          <div className="flex-1">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              {uploading ? 'Subiendo...' : 'Subir Foto de Perfil'}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => handleUpload(e, 'avatar')} />
+            </label>
+            <input
+              type="url"
+              placeholder="O URL de imagen..."
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              className="mt-2 w-full px-3 py-1.5 border border-gray-300 rounded-lg text-xs"
+            />
           </div>
         </div>
 
-        <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-3">
-          <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-sm rounded-lg transition-all">
-            Cancelar
-          </button>
-          <button 
-            onClick={handleSave}
-            disabled={!formData.name || !formData.email}
-            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm hover:shadow rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {initialData ? 'Guardar Cambios' : 'Guardar Entrenador'}
-          </button>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Nombre *</label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Teléfono</label>
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
         </div>
-      </div>
-    </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Especialidad</label>
+            <select
+              value={specialty}
+              onChange={(e) => setSpecialty(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="">Seleccionar...</option>
+              {disciplines.map((d) => (
+                <option key={d.id} value={d.label}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Afiliación</label>
+            <input
+              type="text"
+              value={affiliation}
+              onChange={(e) => setAffiliation(e.target.value)}
+              placeholder="Ej. Independiente / Club"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Club Vinculado</label>
+            <select
+              value={clubId}
+              onChange={(e) => setClubId(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="">Ninguno</option>
+              {clubs.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Experiencia</label>
+            <input
+              type="text"
+              value={experience}
+              onChange={(e) => setExperience(e.target.value)}
+              placeholder="Ej. 8 años"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Rating (0-5)</label>
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              max={5}
+              value={rating}
+              onChange={(e) => setRating(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Estado de Verificación</label>
+            <select
+              value={verificationStatus}
+              onChange={(e) => setVerificationStatus(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="pendiente">Pendiente</option>
+              <option value="aprobado">Aprobado</option>
+              <option value="rechazado">Rechazado</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="p-4 bg-violet-50/60 border border-violet-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-violet-900 mb-1">Plan Luntu AI</label>
+            <select
+              value={subscriptionPlan}
+              onChange={(e) => setSubscriptionPlan(e.target.value)}
+              className="w-full px-3 py-2 border border-violet-200 rounded-lg text-sm bg-white"
+            >
+              <option value="basico">Básico</option>
+              <option value="promax">ProMax</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-violet-900 mb-1">Estado Suscripción</label>
+            <select
+              value={subscriptionStatus}
+              onChange={(e) => setSubscriptionStatus(e.target.value)}
+              className="w-full px-3 py-2 border border-violet-200 rounded-lg text-sm bg-white"
+            >
+              <option value="active">Activa</option>
+              <option value="trial">Prueba (Trial)</option>
+              <option value="inactive">Inactiva</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-violet-900 mb-1">Fin de Prueba ProMax</label>
+            <input
+              type="date"
+              value={promaxTrialEnd}
+              onChange={(e) => setPromaxTrialEnd(e.target.value)}
+              className="w-full px-3 py-2 border border-violet-200 rounded-lg text-sm bg-white"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-gray-50 rounded-xl border border-gray-200">
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">Documento de Identidad (ID)</label>
+            <input
+              type="text"
+              value={idCardUrl}
+              onChange={(e) => setIdCardUrl(e.target.value)}
+              placeholder="URL o ruta en bucket documents"
+              className="w-full px-3 py-1.5 border border-gray-300 rounded-lg text-xs bg-white mb-2"
+            />
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-gray-300 rounded-md text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" /> Subir ID
+              <input type="file" className="hidden" onChange={(e) => handleUpload(e, 'id_card')} />
+            </label>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">Certificado de Entrenador</label>
+            <input
+              type="text"
+              value={certificateUrl}
+              onChange={(e) => setCertificateUrl(e.target.value)}
+              placeholder="URL o ruta en bucket documents"
+              className="w-full px-3 py-1.5 border border-gray-300 rounded-lg text-xs bg-white mb-2"
+            />
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-gray-300 rounded-md text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" /> Subir Certificado
+              <input type="file" className="hidden" onChange={(e) => handleUpload(e, 'certificate')} />
+            </label>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Biografía</label>
+          <textarea
+            rows={3}
+            value={bio}
+            onChange={(e) => setBio(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+      </form>
+    </Modal>
   );
 }

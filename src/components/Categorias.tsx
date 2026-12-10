@@ -1,282 +1,457 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, Trophy, Filter, ChevronDown, ChevronUp, User, X, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Plus, Search, ChevronDown, ChevronRight, Edit2, Trash2, UserPlus, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { Modal } from './ui/Modal';
+import { ToastBanner, useToast } from './ui/Toast';
+
+interface Categoria {
+  id: number;
+  nombre: string;
+  deporte: string;
+  atletas_count: number;
+}
+
+interface AthleteSimple {
+  id: string;
+  name: string;
+  age?: number | null;
+  school?: string | null;
+}
 
 export function Categorias() {
-  const [categorias, setCategorias] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState('Todos');
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [disciplines, setDisciplines] = useState<string[]>([]);
+  const [allAthletes, setAllAthletes] = useState<AthleteSimple[]>([]);
+  const [assignedMap, setAssignedMap] = useState<Record<number, AthleteSimple[]>>({});
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingCategoria, setEditingCategoria] = useState<any>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [showModal, setShowModal] = useState(false);
+  const [editingCat, setEditingCat] = useState<Categoria | null>(null);
+  const [addingToCatId, setAddingToCatId] = useState<number | null>(null);
+
+  const { toast, showToast, clearToast } = useToast();
 
   useEffect(() => {
-    fetchCategorias();
+    fetchAll();
   }, []);
 
-  const fetchCategorias = async () => {
+  async function fetchAll() {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('categorias')
-      .select('*')
-      .order('created_at', { ascending: false });
+    try {
+      const [catRes, discRes, athRes, relRes] = await Promise.all([
+        supabase.from('categorias').select('*').order('created_at', { ascending: false }),
+        supabase.from('disciplines').select('label').order('label', { ascending: true }),
+        supabase.from('athletes').select('id, name, age, school').order('name', { ascending: true }),
+        supabase.from('categoria_atletas').select('categoria_id, atleta_id'),
+      ]);
 
-    if (!error) {
-      setCategorias(data || []);
+      if (catRes.error) throw catRes.error;
+      setCategorias(catRes.data || []);
+      if (!discRes.error && discRes.data) setDisciplines(discRes.data.map((d: any) => d.label));
+      const athletesList = (athRes.data as AthleteSimple[]) || [];
+      setAllAthletes(athletesList);
+
+      const athleteById = new Map(athletesList.map((a) => [a.id, a]));
+      const map: Record<number, AthleteSimple[]> = {};
+      (relRes.data || []).forEach((r: any) => {
+        const ath = athleteById.get(r.atleta_id);
+        if (ath) {
+          if (!map[r.categoria_id]) map[r.categoria_id] = [];
+          map[r.categoria_id].push(ath);
+        }
+      });
+      setAssignedMap(map);
+    } catch (err: any) {
+      showToast('error', `Error al cargar categorías: ${err.message}`);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  };
+  }
 
-  const handleDelete = async (id: number) => {
-    if (window.confirm('¿Eliminar categoría?')) {
-      const { error } = await supabase.from('categorias').delete().eq('id', id);
-      if (!error) {
-        setCategorias(categorias.filter(c => c.id !== id));
+  const handleSave = async (payload: Partial<Categoria>) => {
+    try {
+      if (editingCat) {
+        const { data, error } = await supabase
+          .from('categorias')
+          .update(payload)
+          .eq('id', editingCat.id)
+          .select()
+          .single();
+        if (error) throw error;
+        setCategorias((prev) => prev.map((c) => (c.id === editingCat.id ? data : c)));
+        showToast('success', 'Categoría actualizada.');
+      } else {
+        const { data, error } = await supabase.from('categorias').insert([payload]).select().single();
+        if (error) throw error;
+        setCategorias((prev) => [data, ...prev]);
+        showToast('success', 'Categoría creada.');
       }
+      setShowModal(false);
+      setEditingCat(null);
+    } catch (err: any) {
+      showToast('error', `Error al guardar categoría: ${err.message}`);
     }
   };
 
-  const handleEdit = (categoria: any) => {
-    setEditingCategoria(categoria);
-    setIsModalOpen(true);
-  };
-
-  const handleSave = async (newCat: any) => {
-    if (editingCategoria) {
-      const { data, error } = await supabase
-        .from('categorias')
-        .update(newCat)
-        .eq('id', editingCategoria.id)
-        .select();
-      if (!error && data) {
-        setCategorias(categorias.map(c => c.id === editingCategoria.id ? data[0] : c));
-        setIsModalOpen(false);
-        setEditingCategoria(null);
-      }
-    } else {
-      const { data, error } = await supabase.from('categorias').insert([newCat]).select();
-      if (!error && data) {
-        setCategorias([data[0], ...categorias]);
-        setIsModalOpen(false);
-      }
+  const handleDelete = async (cat: Categoria) => {
+    if (!window.confirm(`¿Eliminar la categoría "${cat.nombre}"?`)) return;
+    try {
+      await supabase.from('categoria_atletas').delete().eq('categoria_id', cat.id);
+      const { error } = await supabase.from('categorias').delete().eq('id', cat.id);
+      if (error) throw error;
+      setCategorias((prev) => prev.filter((c) => c.id !== cat.id));
+      showToast('success', 'Categoría eliminada.');
+    } catch (err: any) {
+      showToast('error', `Error al eliminar categoría: ${err.message}`);
     }
   };
 
-  const toggleExpand = (id: number) => {
-    setExpandedId(expandedId === id ? null : id);
+  const handleAssignAthlete = async (catId: number, athleteId: string) => {
+    try {
+      const { error } = await supabase
+        .from('categoria_atletas')
+        .insert([{ categoria_id: catId, atleta_id: athleteId }]);
+      if (error) throw error;
+      const ath = allAthletes.find((a) => a.id === athleteId);
+      const nextList = ath ? [...(assignedMap[catId] || []), ath] : assignedMap[catId] || [];
+      setAssignedMap((prev) => ({ ...prev, [catId]: nextList }));
+      await supabase.from('categorias').update({ atletas_count: nextList.length }).eq('id', catId);
+      setCategorias((prev) =>
+        prev.map((c) => (c.id === catId ? { ...c, atletas_count: nextList.length } : c))
+      );
+      setAddingToCatId(null);
+      showToast('success', 'Atleta añadido a la categoría.');
+    } catch (err: any) {
+      showToast('error', `Error al asignar atleta: ${err.message}`);
+    }
   };
 
-  const sportsList = ['Todos', ...new Set(categorias.map(c => c.deporte))];
-  const filteredCategorias = filter === 'Todos' ? categorias : categorias.filter(c => c.deporte === filter);
+  const handleRemoveAthlete = async (catId: number, athleteId: string) => {
+    try {
+      const { error } = await supabase
+        .from('categoria_atletas')
+        .delete()
+        .eq('categoria_id', catId)
+        .eq('atleta_id', athleteId);
+      if (error) throw error;
+      const nextList = (assignedMap[catId] || []).filter((a) => a.id !== athleteId);
+      setAssignedMap((prev) => ({ ...prev, [catId]: nextList }));
+      await supabase.from('categorias').update({ atletas_count: nextList.length }).eq('id', catId);
+      setCategorias((prev) =>
+        prev.map((c) => (c.id === catId ? { ...c, atletas_count: nextList.length } : c))
+      );
+      showToast('success', 'Atleta removido de la categoría.');
+    } catch (err: any) {
+      showToast('error', `Error al remover atleta: ${err.message}`);
+    }
+  };
+
+  const filtered = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return categorias;
+    return categorias.filter(
+      (c) => c.nombre.toLowerCase().includes(q) || c.deporte.toLowerCase().includes(q)
+    );
+  }, [categorias, searchTerm]);
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h2 className="text-2xl font-bold text-gray-900">Categorías Deportivas</h2>
-        <button 
+      <ToastBanner toast={toast} onClose={clearToast} />
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-gray-900">Categorías</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Divisiones por edad/nivel y asignación real de deportistas (`categoria_atletas`).
+          </p>
+        </div>
+        <button
+          type="button"
           onClick={() => {
-            setEditingCategoria(null);
-            setIsModalOpen(true);
+            setEditingCat(null);
+            setShowModal(true);
           }}
-          className="bg-indigo-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-indigo-700 flex items-center gap-2"
+          className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors w-fit"
         >
-          <Plus className="w-4 h-4" />
-          Nueva Categoría
+          <Plus className="w-4 h-4" /> Nueva Categoría
         </button>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-        <div className="p-4 border-b border-gray-200 flex justify-between items-center bg-gray-50">
-          <div className="flex items-center gap-2 text-gray-600">
-            <Filter className="w-4 h-4" />
-            <span className="text-sm font-medium">Filtrar por deporte:</span>
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-gray-200">
+          <div className="relative max-w-md">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Buscar categoría o deporte..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
           </div>
-          <select 
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="border border-gray-300 rounded-md text-sm py-1.5 px-3 focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            {sportsList.map(s => <option key={s} value={s}>{s}</option>)}
-          </select>
         </div>
 
         <div className="overflow-x-auto">
-          {loading ? (
-            <div className="flex justify-center items-center py-20">
-              <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
-            </div>
-          ) : (
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
-                  <th className="px-6 py-4 font-medium w-16"></th>
-                  <th className="px-6 py-4 font-medium">Nombre de Categoría</th>
-                  <th className="px-6 py-4 font-medium">Deporte</th>
-                  <th className="px-6 py-4 font-medium">Atletas Registrados</th>
-                  <th className="px-6 py-4 font-medium text-right">Acciones</th>
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                <th className="py-3 px-4 w-10"></th>
+                <th className="py-3 px-4">Categoría</th>
+                <th className="py-3 px-4">Deporte</th>
+                <th className="py-3 px-4">Atletas</th>
+                <th className="py-3 px-4 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200 text-sm">
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="py-10 text-center text-gray-500">Cargando categorías...</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200">
-                {filteredCategorias.map((categoria) => (
-                  <React.Fragment key={categoria.id}>
-                    <tr
-                      className="hover:bg-gray-50 cursor-pointer transition-colors"
-                      onClick={() => toggleExpand(categoria.id)}
-                    >
-                      <td className="px-6 py-4 text-gray-400">
-                        {expandedId === categoria.id ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-                      </td>
-                      <td className="px-6 py-4 font-medium text-gray-900 flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center text-amber-600">
-                          <Trophy className="w-4 h-4" />
-                        </div>
-                        {categoria.nombre}
-                      </td>
-                      <td className="px-6 py-4 text-gray-500">{categoria.deporte}</td>
-                      <td className="px-6 py-4 text-gray-500">{categoria.atletas_count}</td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex justify-end gap-2">
+              ) : filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-10 text-center text-gray-500">No se encontraron categorías.</td>
+                </tr>
+              ) : (
+                filtered.map((cat) => {
+                  const isExpanded = expandedId === cat.id;
+                  const assigned = assignedMap[cat.id] || [];
+                  const available = allAthletes.filter((a) => !assigned.some((x) => x.id === a.id));
+                  return (
+                    <React.Fragment key={cat.id}>
+                      <tr className="hover:bg-gray-50 transition-colors">
+                        <td className="py-3 px-4">
                           <button
-                            onClick={(e) => { e.stopPropagation(); handleEdit(categoria); }}
-                            className="p-2 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 edit-category-btn"
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : cat.id)}
+                            className="p-1 text-gray-400 hover:text-gray-700 rounded"
+                            aria-label="Expandir atletas"
                           >
-                            <Edit2 className="w-4 h-4" />
+                            {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                           </button>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleDelete(categoria.id); }}
-                            className="p-2 text-gray-400 hover:text-red-600 rounded-lg hover:bg-red-50"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    {expandedId === categoria.id && (
-                      <tr className="bg-gray-50/50">
-                        <td colSpan={5} className="px-6 py-4">
-                          <div className="pl-16 pr-6">
-                            <h4 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                              <User className="w-4 h-4 text-indigo-600" />
-                              Atletas en esta categoría
-                            </h4>
-                            <p className="text-sm text-gray-500 italic">Funcionalidad de listado de atletas por categoría en desarrollo.</p>
-                            <button className="mt-4 text-sm text-indigo-600 font-medium hover:text-indigo-700 flex items-center gap-1">
-                              <Plus className="w-4 h-4" /> Añadir Atleta a la Categoría
+                        </td>
+                        <td className="py-3 px-4 font-medium text-gray-900">{cat.nombre}</td>
+                        <td className="py-3 px-4">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700">
+                            {cat.deporte}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-gray-700">
+                          {assigned.length > 0 ? assigned.length : cat.atletas_count || 0}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="Editar"
+                              onClick={() => {
+                                setEditingCat(cat);
+                                setShowModal(true);
+                              }}
+                              className="p-1.5 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Eliminar"
+                              onClick={() => handleDelete(cat)}
+                              className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                            >
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </td>
                       </tr>
-                    )}
-                  </React.Fragment>
-                ))}
-                {filteredCategorias.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-8 text-center text-gray-500">
-                      No hay categorías registradas para este deporte.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
+                      {isExpanded && (
+                        <tr className="bg-gray-50/70">
+                          <td colSpan={5} className="px-6 py-4">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                              <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                                Deportistas en {cat.nombre} ({assigned.length})
+                              </h4>
+                              {addingToCatId === cat.id ? (
+                                <div className="flex items-center gap-2">
+                                  <select
+                                    defaultValue=""
+                                    onChange={(e) => {
+                                      if (e.target.value) handleAssignAthlete(cat.id, e.target.value);
+                                    }}
+                                    className="px-2.5 py-1 border border-gray-300 rounded-lg text-xs bg-white"
+                                  >
+                                    <option value="">Seleccionar deportista...</option>
+                                    {available.map((a) => (
+                                      <option key={a.id} value={a.id}>
+                                        {a.name} {a.age ? `(${a.age}a)` : ''}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAddingToCatId(null)}
+                                    className="text-xs text-gray-500 hover:text-gray-800"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setAddingToCatId(cat.id)}
+                                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" /> Añadir Atleta a la Categoría
+                                </button>
+                              )}
+                            </div>
+
+                            {assigned.length === 0 ? (
+                              <p className="text-xs text-gray-500">
+                                No hay atletas asignados aún a esta categoría.
+                              </p>
+                            ) : (
+                              <div className="flex flex-wrap gap-2">
+                                {assigned.map((ath) => (
+                                  <span
+                                    key={ath.id}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white border border-gray-200 text-gray-700"
+                                  >
+                                    {ath.name}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveAthlete(cat.id, ath.id)}
+                                      className="text-gray-400 hover:text-red-600"
+                                      title="Quitar atleta"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {isModalOpen && (
-        <NewCategoriaModal 
+      {showModal && (
+        <CategoriaModal
+          initialData={editingCat}
+          disciplines={disciplines}
           onClose={() => {
-            setIsModalOpen(false);
-            setEditingCategoria(null);
-          }} 
+            setShowModal(false);
+            setEditingCat(null);
+          }}
           onSave={handleSave}
-          initialData={editingCategoria}
         />
       )}
     </div>
   );
 }
 
-function NewCategoriaModal({ onClose, onSave, initialData }: { onClose: () => void, onSave: (cat: any) => void, initialData?: any }) {
+function CategoriaModal({
+  initialData,
+  disciplines,
+  onClose,
+  onSave,
+}: {
+  initialData: Categoria | null;
+  disciplines: string[];
+  onClose: () => void;
+  onSave: (payload: Partial<Categoria>) => Promise<void>;
+}) {
   const [nombre, setNombre] = useState(initialData?.nombre || '');
-  const [deporte, setDeporte] = useState(initialData?.deporte || '');
-  const [atletas_count, setAtletasCount] = useState(initialData?.atletas_count?.toString() || '');
-  const [disciplines, setDisciplines] = useState<any[]>([]);
+  const [deporte, setDeporte] = useState(initialData?.deporte || disciplines[0] || '');
+  const [atletasCount, setAtletasCount] = useState((initialData?.atletas_count ?? 0).toString());
+  const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    supabase.from('disciplines').select('label').then(({ data }) => {
-        if (data) {
-            setDisciplines(data);
-            if (!initialData && data.length > 0) setDeporte(data[0].label);
-        }
+  const sportOptions = useMemo(() => {
+    if (deporte && !disciplines.includes(deporte)) return [deporte, ...disciplines];
+    return disciplines;
+  }, [disciplines, deporte]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nombre.trim()) return;
+    setSaving(true);
+    await onSave({
+      nombre: nombre.trim(),
+      deporte: deporte || 'General',
+      atletas_count: parseInt(atletasCount, 10) || 0,
     });
-  }, [initialData]);
-
-  const handleSave = () => {
-    if (!nombre) return;
-    onSave({ nombre, deporte, atletas_count: parseInt(atletas_count) || 0 });
+    setSaving(false);
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col">
-        <div className="p-6 border-b border-gray-200 flex justify-between items-center">
-          <h3 className="text-xl font-bold text-gray-900">{initialData ? 'Editar Categoría' : 'Nueva Categoría'}</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        
-        <div className="p-6 space-y-4">
-          <div className="space-y-2">
-            <label className="block text-sm font-medium text-gray-700">Nombre de la Categoría</label>
-            <input 
-              type="text" 
-              value={nombre}
-              id="category-name"
-              onChange={(e) => setNombre(e.target.value)}
-              placeholder="Ej: Sub-15 Masculino"
-              className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label className="block text-sm font-medium text-gray-700">Deporte</label>
-            <select 
-              value={deporte}
-              onChange={(e) => setDeporte(e.target.value)}
-              className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none bg-white"
-            >
-              {disciplines.map(d => (
-                <option key={d.label} value={d.label}>{d.label}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-2">
-            <label className="block text-sm font-medium text-gray-700">Atletas Iniciales (Opcional)</label>
-            <input 
-              type="number" 
-              value={atletas_count}
-              onChange={(e) => setAtletasCount(e.target.value)}
-              placeholder="Ej: 0"
-              className="w-full border border-gray-300 rounded-lg p-2.5 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="p-6 border-t border-gray-200 bg-gray-50 flex justify-end gap-3">
-          <button onClick={onClose} className="px-4 py-2 text-gray-700 font-medium hover:bg-gray-200 rounded-lg">
+    <Modal
+      onClose={onClose}
+      title={initialData ? 'Editar Categoría' : 'Nueva Categoría'}
+      size="md"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+          >
             Cancelar
           </button>
-          <button 
-            onClick={handleSave}
-            disabled={!nombre}
-            className="px-4 py-2 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          <button
+            type="submit"
+            form="categoria-form"
+            disabled={saving || !nombre.trim()}
+            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
           >
-            {initialData ? 'Guardar Cambios' : 'Guardar Categoría'}
+            {saving ? 'Guardando...' : initialData ? 'Guardar Cambios' : 'Guardar'}
           </button>
+        </>
+      }
+    >
+      <form id="categoria-form" onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Nombre *</label>
+          <input
+            type="text"
+            required
+            value={nombre}
+            onChange={(e) => setNombre(e.target.value)}
+            placeholder="Ej. Sub-15"
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
         </div>
-      </div>
-    </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Deporte</label>
+          <select
+            value={deporte}
+            onChange={(e) => setDeporte(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          >
+            {sportOptions.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Cantidad de Atletas</label>
+          <input
+            type="number"
+            min={0}
+            value={atletasCount}
+            onChange={(e) => setAtletasCount(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+      </form>
+    </Modal>
   );
 }
